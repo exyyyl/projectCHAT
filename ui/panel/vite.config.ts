@@ -37,6 +37,7 @@ export default defineConfig({
         contestOverlay: new URL("./contest-overlay.html", import.meta.url)
           .pathname,
         chatOverlay: new URL("./chat-overlay.html", import.meta.url).pathname,
+        quickLaunch: new URL("./quick-launch.html", import.meta.url).pathname,
       },
     },
   },

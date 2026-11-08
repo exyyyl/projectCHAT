@@ -157,6 +157,23 @@ export async function createTwitch({ filename, store, clientId, onChatMessage, o
   const alive = version => !stopped && version === epoch;
   const ensure = version => { if (!alive(version)) throw pauseError(); };
   const serial = task => { const result = work.then(task); work = result.catch(() => {}); return result; };
+  // Sending and moderation use Helix over HTTP, so they work while the EventSub
+  // socket that reads chat is briefly reconnecting.
+  const helixReady = () => Boolean(status.userId && credentials.accessToken) && ['connected', 'reconnecting'].includes(status.phase);
+  // A token can expire between scheduled refreshes (for example after sleep).
+  // Refresh once, serialized with other token work: Twitch refresh tokens are
+  // single-use, so two parallel refreshes would invalidate the session.
+  async function withFreshToken(version, call) {
+    const used = credentials.accessToken;
+    try { return await call(); }
+    catch (error) {
+      if (error.remoteStatus !== 401) throw error;
+      try { await serial(async () => { ensure(version); if (credentials.accessToken === used) await refresh(version); }); }
+      catch (cause) { if (!alive(version) || cause.status === 502) throw cause; throw new PollError('Twitch отклонил доступ. Подключите аккаунт заново.', 401); }
+      ensure(version);
+      return call();
+    }
+  }
   function reset() {
     epoch++; cancel(timer); cancel(maintenance); cancel(retry); cancel(avatarTimer); timer = maintenance = retry = avatarTimer = null;
     avatarQueue.clear();
@@ -392,7 +409,7 @@ export async function createTwitch({ filename, store, clientId, onChatMessage, o
     },
     async moderate(action, target, duration) {
       const version = epoch;
-      if (status.phase !== 'connected') throw new PollError('Чат Twitch пока не подключён.', 409);
+      if (!helixReady()) throw new PollError('Чат Twitch пока не подключён.', 409);
       if (!['delete', 'timeout', 'ban'].includes(action)) throw new PollError('Неизвестное действие модерации.', 400);
       if (action === 'delete' ? !status.canDeleteMessages : !status.canTimeout) throw new PollError('Переподключите Twitch, чтобы разрешить модерацию чата.', 409);
       const channelId = status.userId;
@@ -403,11 +420,11 @@ export async function createTwitch({ filename, store, clientId, onChatMessage, o
       const query = new URLSearchParams({ broadcaster_id: channelId, moderator_id: channelId });
       if (action === 'delete') query.set('message_id', target.eventId);
       try {
-        await request(`https://api.twitch.tv/helix/moderation/${action === 'delete' ? 'chat' : 'bans'}?${query}`, {
+        await withFreshToken(version, () => request(`https://api.twitch.tv/helix/moderation/${action === 'delete' ? 'chat' : 'bans'}?${query}`, {
           method: action === 'delete' ? 'DELETE' : 'POST',
           headers: { Authorization: `Bearer ${credentials.accessToken}`, 'Client-Id': clientId, 'Content-Type': 'application/json' },
           ...(action !== 'delete' ? { body: JSON.stringify({ data: { user_id: viewerId, ...(action === 'timeout' ? { duration } : {}) } }) } : {}),
-        });
+        }));
       } catch (error) {
         if (error.remoteStatus === 429) throw new PollError('Слишком много действий. Подождите немного.', 429);
         if (error.remoteStatus === 400) throw new PollError(action === 'delete' && viewerId === channelId ? 'Публичный API Twitch не разрешает удалять сообщения владельца канала. Удалите сообщение в чате Twitch.' : 'Twitch отклонил действие: сообщение устарело или пользователя нельзя отстранить.', 400);
@@ -418,17 +435,17 @@ export async function createTwitch({ filename, store, clientId, onChatMessage, o
     async sendMessage(rawText) {
       const version = epoch;
       const identity = { userId: status.userId, displayName: status.displayName, login: status.login };
-      if (status.phase !== 'connected') throw new PollError('Чат Twitch пока не подключён.', 409);
+      if (!helixReady()) throw new PollError('Чат Twitch пока не подключён.', 409);
       if (!status.canSend) throw new PollError('Переподключите Twitch, чтобы разрешить отправку сообщений.', 409);
       const text = typeof rawText === 'string' ? normalizeChatText(rawText) : '';
       if (!text || rawText.length > 500 || /[\p{Cc}\p{Cf}]/u.test(text.replace(/\u200d/g, ''))) throw new PollError('Сообщение должно содержать от 1 до 500 символов.', 400);
       let result;
       try {
-        result = await request('https://api.twitch.tv/helix/chat/messages', {
+        result = await withFreshToken(version, () => request('https://api.twitch.tv/helix/chat/messages', {
           method: 'POST',
           headers: { Authorization: `Bearer ${credentials.accessToken}`, 'Client-Id': clientId, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ broadcaster_id: status.userId, sender_id: status.userId, message: text }),
-        });
+          body: JSON.stringify({ broadcaster_id: identity.userId, sender_id: identity.userId, message: text }),
+        }));
       } catch (error) {
         if (error.remoteStatus === 429) throw new PollError('Слишком много сообщений. Подождите немного.', 429);
         throw error;

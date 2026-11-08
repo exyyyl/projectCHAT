@@ -33,6 +33,7 @@ import type { SettingsSection } from "@/domain/settings-navigation"
 import { SettingsPage } from "@/components/settings-page"
 import { TwitchAccount } from "@/components/twitch-account"
 import { WidgetPage } from "@/components/widget-page"
+import { UpdateBanner } from "@/components/update-banner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { revealErrorJournal } from "@/domain/diagnostics"
 import { ToastProvider, ToastViewport, useToast } from "@/components/ui/toast"
@@ -144,6 +145,18 @@ function AppContent() {
   )!
   const view = activeTab.history[activeTab.position]
   const navigate = (next: AppView) => dispatch({ type: "navigate", view: next })
+  useEffect(
+    () =>
+      window.streamPollsDesktop?.onNavigate?.((target) => {
+        if (isViewAvailable(target.view))
+          dispatch({ type: "navigate", view: target.view })
+      }),
+    []
+  )
+  const openUpdates = () => {
+    navigate("settings")
+    dispatch({ type: "settings-section", section: "updates" })
+  }
   const openDiagnostics = () => {
     navigate("settings")
     window.setTimeout(revealErrorJournal, 0)
@@ -383,6 +396,7 @@ function AppContent() {
           }}
         />
       </div>
+      <UpdateBanner onOpenUpdates={openUpdates} />
       <ToastViewport onOpenDiagnostics={openDiagnostics} />
     </div>
   )

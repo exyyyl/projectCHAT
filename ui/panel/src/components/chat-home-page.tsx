@@ -540,6 +540,10 @@ export function ChatHomePage({
     }
   }
 
+  // Messages go out over Helix, so a brief EventSub reconnect must not block
+  // typing, sending, retrying or moderation.
+  const chatOnline =
+    twitch.phase === "connected" || twitch.phase === "reconnecting"
   const enqueueMessage = (message: FeedMessage) => {
     const key = message.localKey!
     deliveryQueue.current = deliveryQueue.current.then(async () => {
@@ -574,7 +578,7 @@ export function ChatHomePage({
     })
   }
   const retryMessage = (message: FeedMessage) => {
-    if (message.delivery !== "failed" || twitch.phase !== "connected") return
+    if (message.delivery !== "failed" || !chatOnline) return
     setMessages((current) =>
       current.map((item) =>
         item.localKey === message.localKey
@@ -586,8 +590,7 @@ export function ChatHomePage({
   }
   const sendChat = () => {
     const text = normalizeChatText(composer)
-    if (!text || !channelId || twitch.phase !== "connected" || !twitch.canSend)
-      return
+    if (!text || !channelId || !chatOnline || !twitch.canSend) return
     if (messages.filter((item) => item.delivery === "sending").length >= 10) {
       showToast({
         message: "В очереди уже 10 сообщений. Дождитесь отправки.",
@@ -741,9 +744,9 @@ export function ChatHomePage({
                     <ModeratedMessage
                       key={message.localKey || message.id}
                       message={message}
-                      canDelete={twitch.phase === "connected" && message.id > 0}
+                      canDelete={chatOnline && message.id > 0}
                       canTimeout={
-                        twitch.phase === "connected" &&
+                        chatOnline &&
                         message.id > 0 &&
                         Boolean(twitch.canTimeout)
                       }
@@ -806,7 +809,7 @@ export function ChatHomePage({
                         {message.delivery === "failed" && (
                           <ChatDeliveryError
                             error={message.deliveryError}
-                            disabled={twitch.phase !== "connected"}
+                            disabled={!chatOnline}
                             onRetry={() => retryMessage(message)}
                             onDiscard={() => {
                               if (!message.localKey) return
@@ -844,7 +847,7 @@ export function ChatHomePage({
             )}
           </div>
         )}
-        {twitch.phase === "connected" && !twitch.canSend ? (
+        {chatOnline && !twitch.canSend ? (
           <div className="chat-home-compose-permission">
             <span>Чтобы писать в чат, разрешите отправку в Twitch.</span>
             <button type="button" onClick={() => onNavigate("settings")}>
@@ -865,13 +868,9 @@ export function ChatHomePage({
               rows={1}
               aria-label="Сообщение в чат Twitch"
               maxLength={500}
-              placeholder={
-                twitch.phase === "connected"
-                  ? "Сообщение в чат…"
-                  : "Чат недоступен"
-              }
+              placeholder={chatOnline ? "Сообщение в чат…" : "Чат недоступен"}
               value={composer}
-              disabled={twitch.phase !== "connected"}
+              disabled={!chatOnline}
               onChange={(event) => setComposer(event.target.value)}
               onKeyDown={(event) => {
                 if (
@@ -898,7 +897,7 @@ export function ChatHomePage({
               catalog={catalog}
               loading={emoteLoading}
               error={emoteState.error}
-              disabled={twitch.phase !== "connected"}
+              disabled={!chatOnline}
               onSelect={addEmote}
               onClose={() =>
                 composerRef.current?.focus({ preventScroll: true })
@@ -915,7 +914,7 @@ export function ChatHomePage({
               type="submit"
               className="chat-home-send"
               aria-label="Отправить сообщение"
-              disabled={!composer.trim() || twitch.phase !== "connected"}
+              disabled={!composer.trim() || !chatOnline}
             >
               <ArrowUp aria-hidden="true" />
             </Button>

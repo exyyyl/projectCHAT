@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -486,4 +486,44 @@ test("release packaging writes the runtime checksum manifest consumed by the cli
     platform: "win32",
     arch: "x64",
   });
+});
+
+test("a redirected Windows copy recognises itself despite different path case", async () => {
+  const f = await fixture(),
+    manager = createVersionManager(f.options);
+  await manager.initialize();
+  await manager.download("beta");
+  const target = await manager.activate("beta");
+  // Windows may report the running executable with another case (c:\ vs C:\).
+  const otherCase = target.replace(/Cue\.exe$/u, "CUE.EXE");
+  const slot = createVersionManager({
+    ...f.options,
+    currentVersion: "1.2.0-beta.1",
+    executable: otherCase,
+  });
+  const fromSlot = await slot.initialize({ redirected: true });
+  assert.equal(fromSlot, null, "slot copy starts instead of relaunching itself");
+  assert.doesNotMatch(slot.snapshot().message, /Не удалось переключиться/u);
+});
+
+test("a redirected copy never redirects again, even when paths disagree", async () => {
+  const f = await fixture(),
+    manager = createVersionManager(f.options);
+  await manager.initialize();
+  await manager.download("beta");
+  await manager.activate("beta");
+  // The installed copy claims to be redirected but the saved selection points elsewhere.
+  const looping = createVersionManager(f.options);
+  assert.equal(await looping.initialize({ redirected: true }), null);
+  assert.match(looping.snapshot().message, /Не удалось переключиться/u);
+  // The selection is reset, so the next normal start does not redirect either.
+  assert.equal(await createVersionManager(f.options).initialize(), null);
+});
+
+test("interrupted download staging folders are removed on start", async () => {
+  const f = await fixture();
+  await mkdir(join(f.options.root, ".download-BrMGXf"), { recursive: true });
+  await writeFile(join(f.options.root, ".download-BrMGXf", "runtime.zip"), "partial");
+  await createVersionManager(f.options).initialize();
+  assert.deepEqual((await readdir(f.options.root)).filter((name) => name.startsWith(".download-")), []);
 });

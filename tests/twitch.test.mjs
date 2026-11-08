@@ -166,6 +166,32 @@ test('chat send uses broadcaster identity and handles read-only legacy tokens', 
   assert.deepEqual(legacy.calls.filter(c => c.url.endsWith('/subscriptions')).map(c => JSON.parse(c.options.body).type), ['channel.chat.message', 'channel.chat.notification', 'channel.chat.message_delete', 'channel.chat.clear_user_messages', 'channel.chat.clear']);
   await assert.rejects(legacy.twitch.sendMessage('Привет'), /Переподключите Twitch/);
 });
+test('chat send keeps working while the EventSub reader reconnects', async t => {
+  const f = await fixture(t, url => url.endsWith('/helix/chat/messages') ? response({ data: [{ message_id: 'during-gap', is_sent: true }] }) : null);
+  await f.authorize();
+  f.sockets[0].close();
+  assert.equal(f.twitch.snapshot().phase, 'reconnecting');
+  assert.equal((await f.twitch.sendMessage('Пока переподключаемся')).eventId, 'during-gap');
+  await f.twitch.command({ type: 'disconnect' });
+  await assert.rejects(f.twitch.sendMessage('После выхода'), /не подключён/);
+});
+test('chat send refreshes an access token that expired between checks and retries once', async t => {
+  // Validation still accepted the saved token, but it expired before the send
+  // (for example, the computer slept past the scheduled refresh).
+  const f = await fixture(t, (url, options) => {
+    if (!url.endsWith('/helix/chat/messages')) return null;
+    return options.headers.Authorization === 'Bearer expired-now'
+      ? response({ message: 'Invalid OAuth token' }, 401)
+      : response({ data: [{ message_id: 'after-refresh', is_sent: true }] });
+  }, { clientId, accessToken: 'expired-now', refreshToken: 'private-refresh' });
+  await f.twitch.start(); await f.sockets[0].message(welcome('restored'));
+  const before = f.calls.filter(c => c.url.endsWith('/token')).length;
+  assert.equal((await f.twitch.sendMessage('Привет')).eventId, 'after-refresh');
+  assert.equal(f.calls.filter(c => c.url.endsWith('/token')).length, before + 1);
+  assert.equal(f.calls.filter(c => c.url.endsWith('/helix/chat/messages')).length, 2);
+  assert.equal(JSON.parse(await readFile(f.filename, 'utf8')).accessToken, 'private-access');
+  assert.equal(f.twitch.snapshot().phase, 'connected');
+});
 test('real chat counts while hidden, deduplicates and excludes shared-channel and old messages', async t => {
   const f = await fixture(t); await f.authorize();
   const s = f.store.snapshot();

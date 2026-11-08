@@ -31,7 +31,11 @@ import { ChatWidgetToolbar } from "./chat-widget-toolbar"
 import type { WidgetKind } from "./widget-kind-tabs"
 import "./chat-widget-editor.css"
 
-import { createChatPreviewMessage } from "@/domain/chat-preview"
+import {
+  chatPreviewBadges,
+  createChatPreviewMessage,
+} from "@/domain/chat-preview"
+import type { ChatBadgeAsset } from "@/domain/chat"
 import type { ChatPreviewKind } from "@/domain/chat-preview"
 function NumberProperty({
   label,
@@ -176,6 +180,25 @@ export function ChatWidgetEditor({
     [1, 2, 3, 4, 5, 6].map((id) => createChatPreviewMessage(id))
   )
   const nextId = useRef(7)
+  const [badges, setBadges] =
+    useState<Record<string, ChatBadgeAsset>>(chatPreviewBadges)
+  // Real Twitch badges (including the channel's own subscriber art) replace
+  // the stand-ins when the account is connected.
+  useEffect(() => {
+    let active = true
+    fetch("/api/chat/badges")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: { badges?: Record<string, ChatBadgeAsset> } | null) => {
+        if (active && data?.badges && Object.keys(data.badges).length)
+          setBadges({ ...chatPreviewBadges, ...data.badges })
+      })
+      .catch(() => {
+        /* Stand-in badges stay visible offline. */
+      })
+    return () => {
+      active = false
+    }
+  }, [])
   const stage = useRef<HTMLDivElement>(null)
   const panelTrigger = useRef<HTMLButtonElement>(null)
   const preset = matchingChatOverlayPreset(settings)
@@ -469,6 +492,7 @@ export function ChatWidgetEditor({
                 <ChatOverlayView
                   key={`${settings.animation}:${settings.animationDuration}`}
                   messages={messages}
+                  badges={badges}
                   settings={
                     source === "regular" && playing
                       ? settings

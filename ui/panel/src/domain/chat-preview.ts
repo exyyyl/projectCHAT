@@ -1,4 +1,4 @@
-import type { ChatMessage } from "./chat"
+import type { ChatBadgeAsset, ChatMessage } from "./chat"
 
 export const chatPreviewSamples = [
   ["regular", "Демонстрация"],
@@ -35,6 +35,57 @@ const colors = [
   "#f1a5bb",
 ]
 
+// Demo authors carry typical Twitch roles so badge settings are visible in
+// the editor. Keys match the Twitch badge catalog ("set/version").
+const badgeSets: ChatMessage["badges"][] = [
+  [
+    { setId: "moderator", id: "1" },
+    { setId: "subscriber", id: "0" },
+  ],
+  [{ setId: "vip", id: "1" }],
+  [{ setId: "subscriber", id: "0" }],
+  [],
+  [{ setId: "moderator", id: "1" }],
+  [
+    { setId: "broadcaster", id: "1" },
+    { setId: "subscriber", id: "0" },
+  ],
+]
+
+const badgeIcon = (background: string, path: string) =>
+  `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><rect width="18" height="18" rx="4" fill="${background}"/><path d="${path}" fill="#fff"/></svg>`
+  )}`
+
+/**
+ * Simple stand-in badge images, used when the Twitch catalog is unavailable
+ * (offline or not signed in). Real badges replace them when loaded.
+ */
+export const chatPreviewBadges: Record<string, ChatBadgeAsset> = {
+  "broadcaster/1": {
+    title: "Стример",
+    url: badgeIcon("#e5484d", "M4 6h7v6H4zM11.5 8.2 14 6.5v5l-2.5-1.7z"),
+  },
+  "moderator/1": {
+    title: "Модератор",
+    url: badgeIcon(
+      "#2fa36b",
+      "M9 3.5 14 5.5v3.2c0 3-2.1 5.1-5 5.8-2.9-.7-5-2.8-5-5.8V5.5z"
+    ),
+  },
+  "vip/1": {
+    title: "VIP",
+    url: badgeIcon("#d6409f", "M9 4 13.5 8 9 14 4.5 8z"),
+  },
+  "subscriber/0": {
+    title: "Подписчик",
+    url: badgeIcon(
+      "#8b5cf6",
+      "m9 3.8 1.6 3.3 3.6.5-2.6 2.5.6 3.6L9 12l-3.2 1.7.6-3.6-2.6-2.5 3.6-.5z"
+    ),
+  },
+}
+
 // Editor-only fixtures never enter the archive or the Twitch send queue.
 export function createChatPreviewMessage(
   id: number,
@@ -62,7 +113,7 @@ export function createChatPreviewMessage(
     viewerLogin: names[index].toLowerCase(),
     text,
     roles: [],
-    badges: [],
+    badges: badgeSets[index],
     nameColor: colors[index],
     cheerBits: 0,
     sentAt: now,

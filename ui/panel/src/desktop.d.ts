@@ -48,6 +48,26 @@ type DesktopUpdateState = {
   message: string
 }
 
+type DesktopUpdateNotice = {
+  version: string
+  channel: "stable" | "beta"
+  source: "updater" | "versions"
+  phase: "available" | "downloading" | "ready"
+  progress: number
+  releaseNotes: string[]
+  currentVersion: string
+  /** "Позже" was pressed; hidden until the snooze ends. */
+  snoozed: boolean
+  /** "Скрыть для этой версии" was pressed. */
+  dismissed: boolean
+  /** Whether the banner should be on screen now. */
+  visible: boolean
+}
+
+type DesktopNavigationTarget = {
+  view: "home" | "polls" | "contests" | "widget" | "settings"
+}
+
 type DesktopInfo = {
   version: string
   platform: string
@@ -137,6 +157,14 @@ interface Window {
     downloadUpdate(): Promise<DesktopUpdateState>
     installUpdate(): Promise<boolean>
     onUpdateState(callback: (state: DesktopUpdateState) => void): () => void
+    getUpdateNotice?(): Promise<DesktopUpdateNotice | null>
+    snoozeUpdateNotice?(version: string): Promise<DesktopUpdateNotice | null>
+    dismissUpdateNotice?(version: string): Promise<DesktopUpdateNotice | null>
+    applyUpdateNotice?(): Promise<boolean>
+    onUpdateNotice?(
+      callback: (notice: DesktopUpdateNotice | null) => void
+    ): () => void
+    onNavigate?(callback: (target: DesktopNavigationTarget) => void): () => void
     getPreferences(): Promise<DesktopPreferences>
     setPreferences(
       preferences: Partial<

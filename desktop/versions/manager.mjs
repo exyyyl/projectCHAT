@@ -5,6 +5,7 @@ const {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -72,6 +73,12 @@ export function createVersionManager({
   verify = verifyRuntime,
 }) {
   const currentChannel = versionChannel(currentVersion);
+  // Windows paths are case-insensitive: c:\Users\… and C:\Users\… are the same file.
+  // A strict comparison made a redirected copy relaunch itself forever.
+  const samePath = (a, b) =>
+    platform === "win32"
+      ? resolve(a).toLowerCase() === resolve(b).toLowerCase()
+      : resolve(a) === resolve(b);
   const supported = isPackaged && ["win32", "darwin"].includes(platform);
   let file = join(root, "versions.json");
   let registry = { schema: 1, active: null, installed: {}, pending: null },
@@ -103,7 +110,7 @@ export function createVersionManager({
     a?.channel === b?.channel &&
     a?.version === b?.version &&
     (a?.kind !== "installed" ||
-      resolve(a.executable) === resolve(b.executable));
+      samePath(a.executable, b.executable));
   function normalize(record) {
     if (
       !record ||
@@ -206,9 +213,17 @@ export function createVersionManager({
   }
   return {
     snapshot,
-    async initialize() {
+    async initialize({ redirected = false } = {}) {
       if (!supported) return null;
       await mkdir(root, { recursive: true });
+      // An interrupted download leaves a staging folder behind; it is never reused.
+      try {
+        for (const entry of await readdir(root))
+          if (entry.startsWith(".download-"))
+            await rm(join(root, entry), { recursive: true, force: true });
+      } catch {
+        /* Cleanup is best effort. */
+      }
       root = await realpath(root);
       executable = await realpath(executable);
       file = join(root, "versions.json");
@@ -244,7 +259,7 @@ export function createVersionManager({
       }
       const refresh = (record) =>
         record?.kind === "installed" &&
-        resolve(record.executable) === resolve(executable)
+        samePath(record.executable, executable)
           ? currentRecord
           : record;
       registry.active = refresh(registry.active);
@@ -278,7 +293,17 @@ export function createVersionManager({
         target = executable;
         state.message = "Выбранная версия недоступна. Запущена текущая копия.";
       }
-      if (resolve(target) !== resolve(executable)) {
+      if (!samePath(target, executable) && redirected) {
+        // We were already started by a redirect and still do not match:
+        // never relaunch again, run this copy and forget the selection.
+        registry.active = currentRecord;
+        registry.pending = null;
+        state.message =
+          "Не удалось переключиться на выбранную версию. Запущена текущая копия.";
+        await save();
+        return null;
+      }
+      if (!samePath(target, executable)) {
         registry.pending ??= { previous: currentRecord, attempts: 0 };
         await save();
         return target;

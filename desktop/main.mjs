@@ -3,7 +3,7 @@ import { createVersionSource, versionChannel } from './versions/source.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, protocol, shell, Tray } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, protocol, screen, shell, Tray } from 'electron'
 import updaterModule from 'electron-updater'
 import { createApp } from '../server/app.mjs'
 import { createStreamDockManager, createStreamDockPaths } from './stream-dock/manager.mjs'
@@ -14,6 +14,11 @@ import { loadDesktopPreferences, saveDesktopPreferences } from './preferences.mj
 import { loginItemQuery, loginItemUpdate, wasLaunchedAtLogin } from './startup.mjs'
 import { windowThemes } from './window-theme.mjs'
 import { createDesktopIpcHandler, isTrustedPanelUrl } from './security.mjs'
+import { createStartupLog } from './startup-log.mjs'
+import { splashHtml } from './splash.mjs'
+import { badgeBitmap, createUpdateNotices, updateNoticeLabel } from './update-notice.mjs'
+import { buildTrayMenuTemplate, createPanelApi, trayViews } from './tray-menu.mjs'
+import { validVersion } from './versions/source.mjs'
 import { createErrorJournal } from '../server/diagnostics.mjs'
 import { presentError } from '../public/error-messages.js'
 
@@ -28,7 +33,12 @@ let tray
 let isQuitting = false
 let revealMainWindow
 let desktopPreferences = { runInBackground: false }
-const trace = message => { if (!app.isPackaged) console.log(`[desktop] ${message}`) }
+let onVersionsChange = () => {}
+let startupLog
+const trace = message => {
+  startupLog?.write(message)
+  if (!app.isPackaged) console.log(`[desktop] ${message}`)
+}
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -39,6 +49,9 @@ protocol.registerSchemesAsPrivileged([
 
 const userDataPath = !app.isPackaged && process.env.STREAM_POLLS_USER_DATA ? resolve(process.env.STREAM_POLLS_USER_DATA) : join(app.getPath('appData'), 'Stream Polls')
 app.setPath('userData', userDataPath)
+startupLog = createStartupLog(join(userDataPath, 'logs', 'startup.log'), {
+  header: `Cue ${app.getVersion()} ${process.platform}-${process.arch} pid ${process.pid} exe ${process.execPath} args ${process.argv.slice(1).join(' ')}`,
+})
 const diagnostics = await createErrorJournal(join(userDataPath, 'logs', 'errors.json'), { version: app.getVersion() })
 process.on('uncaughtExceptionMonitor', error => { diagnostics.record({ source: 'desktop:crash', error }); diagnostics.flushSync() })
 if (!app.isPackaged && process.env.STREAM_POLLS_DEBUG_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.STREAM_POLLS_DEBUG_PORT)
@@ -51,17 +64,23 @@ const versions = createVersionManager({
   emit: state => {
     for (const [branch, message] of Object.entries(state.errors)) diagnostics.record({ source: `versions:${branch}`, error: message })
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('versions:state',state)
+    onVersionsChange(state)
   },
 })
 if (!app.requestSingleInstanceLock()) { trace('another instance owns the lock'); app.quit() }
 else {
   let redirectTarget = null
-  try { redirectTarget = await versions.initialize() }
+  // A copy started by a redirect carries this flag and never redirects again.
+  const redirected = process.argv.includes('--cue-redirected')
+  trace(`checking local versions${redirected ? ' (redirected)' : ''}`)
+  try { redirectTarget = await versions.initialize({ redirected }) }
   catch (error) { diagnostics.record({ source: 'versions:initialize', error }); trace(`local versions unavailable: ${error instanceof Error ? error.message : String(error)}`) }
+  if (versions.snapshot().message) trace(`versions: ${versions.snapshot().message}`)
   if (redirectTarget) {
     await app.whenReady()
     const loginLaunch = process.argv.includes('--started-at-login') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
-    app.relaunch({execPath:redirectTarget,args:loginLaunch?['--started-at-login']:[]})
+    trace(`redirecting to ${redirectTarget}`)
+    app.relaunch({execPath:redirectTarget,args:['--cue-redirected',...(loginLaunch?['--started-at-login']:[])]})
     app.exit(0)
   } else {
   app.setAppUserModelId('ru.projectchat.app')
@@ -79,6 +98,7 @@ else {
     : []
   const preferencesPath = join(app.getPath('userData'), 'desktop-preferences.json')
   desktopPreferences = await loadDesktopPreferences(preferencesPath)
+  trace(`preferences loaded: background ${desktopPreferences.runInBackground}, channel ${desktopPreferences.updateChannel}`)
   const loginSettings = app.getLoginItemSettings(loginItemQuery(process.platform))
   const launchedAtLogin = wasLaunchedAtLogin({
     platform: process.platform,
@@ -87,7 +107,39 @@ else {
     packaged: app.isPackaged,
   })
   let startupTrayActive = launchedAtLogin
+  trace(launchedAtLogin ? 'launched at login: staying in the tray' : 'interactive launch')
   if (startupTrayActive && app.dock) app.dock.hide()
+
+  // Visible right away, before the chat database and server load, so a slow
+  // or stuck start is never just a background process without a window.
+  let splash
+  const closeSplash = () => {
+    if (splash && !splash.isDestroyed()) splash.destroy()
+    splash = undefined
+  }
+  if (!startupTrayActive) {
+    try {
+      splash = new BrowserWindow({
+        width: 380, height: 240, frame: false, resizable: false, minimizable: false, maximizable: false,
+        fullscreenable: false, show: false, center: true, title: 'Cue',
+        backgroundColor: windowThemes.lime.color,
+        icon: app.isPackaged ? undefined : developmentIcon,
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+      })
+      splash.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      splash.webContents.on('will-navigate', event => event.preventDefault())
+      splash.on('closed', () => { splash = undefined })
+      revealMainWindow = () => { if (splash && !splash.isDestroyed()) { splash.show(); splash.focus() } }
+      await splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(splashHtml({ logPath: startupLog?.file || '', background: windowThemes.lime.color, foreground: windowThemes.lime.symbolColor }))}`)
+      splash.show()
+      // Let the window paint before synchronous startup work begins.
+      await new Promise(resolve => setTimeout(resolve, 50))
+      trace('splash shown')
+    } catch (error) {
+      trace(`splash unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      closeSplash()
+    }
+  }
 
   const packagedPlugins = app.isPackaged
     ? join(process.resourcesPath, 'stream-dock-plugins')
@@ -136,17 +188,101 @@ else {
   } catch { /* release notes are optional for local development */ }
   const updateUrl = process.env.STREAM_POLLS_UPDATE_URL?.trim().replace(/\/$/u, '') || configuredUrl
   if (app.isPackaged && updateUrl) runtimeSource = createVersionSource(updateUrl)
+  let syncNotices = async () => null
   const sendUpdate = state => {
     if (state.phase === 'error') diagnostics.record({ source: 'updates', error: state.message })
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('updates:state', state)
+    void syncNotices()
   }
   const updates = createUpdateController({ autoUpdater, currentVersion: app.getVersion(), currentReleaseNotes, channel: versionChannel(app.getVersion()), isPackaged: app.isPackaged, updateUrl, emit: sendUpdate })
+
+  // Development only: STREAM_POLLS_FAKE_UPDATE=0.9.0 simulates an installer offer,
+  // so the banner, tray mark and OS notification can be tried with `npm run desktop`.
+  const fakeVersion = !app.isPackaged ? process.env.STREAM_POLLS_FAKE_UPDATE?.trim() || '' : ''
+  let fakeUpdate = validVersion(fakeVersion)
+    ? { phase: 'available', currentVersion: app.getVersion(), availableVersion: fakeVersion, progress: 0, releaseNotes: ['Тестовое обновление для режима разработки'], channel: 'stable', message: '' }
+    : null
+  const updateSnapshot = () => fakeUpdate ? { ...fakeUpdate } : updates.snapshot()
+  let updatesChecking = false
+  let refreshTray = () => {}
+  const showNotification = (title, body) => {
+    if (!Notification.isSupported()) return
+    const notification = new Notification({ title, body, icon: app.isPackaged ? undefined : developmentIcon })
+    notification.on('click', () => revealMainWindow?.())
+    notification.show()
+  }
+  const windowHidden = () => !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()
+  const notices = createUpdateNotices({
+    file: join(userDataPath, 'update-notices.json'),
+    emit: notice => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('updates:notice', notice)
+      refreshTray()
+    },
+    notify: notice => showNotification(`Доступна версия Cue ${notice.version}`, 'Откройте Cue, чтобы обновиться, или отложите уведомление.'),
+  })
+  await notices.initialize()
+  syncNotices = () => notices.sync({
+    update: updateSnapshot(),
+    versions: versions.snapshot(),
+    preferredChannel: desktopPreferences.updateChannel,
+    currentVersion: app.getVersion(),
+    windowHidden: windowHidden(),
+  }).catch(error => { diagnostics.record({ source: 'updates:notice', error }); return null })
+  onVersionsChange = () => void syncNotices()
+  const checkForUpdates = async ({ manual = false } = {}) => {
+    if (updatesChecking) return
+    updatesChecking = true
+    refreshTray()
+    try {
+      if (fakeUpdate) await new Promise(resolve => setTimeout(resolve, 600))
+      else await Promise.allSettled([updates.check(), versions.snapshot().supported ? versions.check() : null])
+    } finally { updatesChecking = false }
+    const notice = await syncNotices()
+    refreshTray()
+    if (!manual) return
+    if (notice && !notice.dismissed) showNotification(`Доступна версия Cue ${notice.version}`, 'Нажмите «Обновить» в меню Cue или в окне приложения.')
+    else if (!app.isPackaged) showNotification('Cue', 'Проверка обновлений доступна в установленной версии.')
+    else if (!updateUrl) showNotification('Cue', 'Адрес обновлений ещё не настроен.')
+    else if (updates.snapshot().phase === 'error') showNotification('Не удалось проверить обновления', updates.snapshot().message)
+    else showNotification('Cue', 'Установлена последняя версия.')
+  }
+  const simulateFakeUpdate = async () => {
+    if (fakeUpdate.phase === 'ready') {
+      await dialog.showMessageBox({ type: 'info', title: 'Cue', message: 'Режим разработки', detail: `В установленной версии Cue сейчас перезапустился бы с версией ${fakeUpdate.availableVersion}.` })
+      return false
+    }
+    if (fakeUpdate.phase !== 'available') return false
+    for (const progress of [0, 25, 50, 75]) {
+      fakeUpdate = { ...fakeUpdate, phase: 'downloading', progress }
+      await syncNotices()
+      await new Promise(resolve => setTimeout(resolve, 450))
+    }
+    fakeUpdate = { ...fakeUpdate, phase: 'ready', progress: 100 }
+    await syncNotices()
+    return true
+  }
+  let activateVersion = async () => false
+  // Same explicit two steps as in Settings: download first, restart on the second press.
+  const applyUpdate = async () => {
+    const notice = notices.snapshot()
+    if (!notice) throw new Error('Новых версий пока нет.')
+    if (fakeUpdate) return simulateFakeUpdate()
+    if (notice.source === 'updater') {
+      if (notice.phase === 'ready') return updates.install()
+      if (notice.phase === 'available') await updates.download()
+      return true
+    }
+    if (notice.phase === 'available') { await versions.download(notice.channel); return true }
+    if (notice.phase === 'ready') return activateVersion(notice.channel)
+    return false
+  }
 
   try {
     trace('starting local server')
     const branch = versionChannel(app.getVersion())
-    if (app.isPackaged && branch === 'beta') await seedBetaData(userDataPath)
+    if (app.isPackaged && branch === 'beta') { trace('preparing beta data'); await seedBetaData(userDataPath) }
     serverApp = await createApp({
+      trace: message => trace(`server: ${message}`),
       dataDir: versionDataDirectory(userDataPath, app.isPackaged ? branch : 'stable'),
       twitchOptions: { filename: join(userDataPath, 'app-data', 'twitch.json') },
       allowedOrigins: developmentOrigins,
@@ -155,6 +291,8 @@ else {
     const port = Number(process.env.PORT || 4317)
     const url = await serverApp.listen(port)
     const panelUrl = developmentPanelUrl || url
+    const api = createPanelApi({ baseUrl: url })
+    const quickLaunchUrl = developmentPanelUrl ? new URL('/quick-launch.html', developmentPanelUrl).href : `${url}/quick-launch`
     trace(`server listening at ${url}`)
     mainWindow = new BrowserWindow({
       width: 1280,
@@ -177,6 +315,7 @@ else {
         sandbox: true,
       },
     })
+    trace('main window created')
     mainWindow.webContents.on('render-process-gone', (_event, details) => diagnostics.record({ source: 'renderer', error: `Renderer stopped: ${details.reason}, exit ${details.exitCode}` }))
     const showMainWindow = () => {
       if (!mainWindow || mainWindow.isDestroyed()) return
@@ -188,30 +327,133 @@ else {
       mainWindow.focus()
       syncTray()
     }
+    let quickWindow
+    const openQuickLaunch = () => {
+      if (quickWindow && !quickWindow.isDestroyed()) {
+        quickWindow.show()
+        quickWindow.focus()
+        return
+      }
+      const width = 380, height = 560
+      const anchor = tray?.getBounds()
+      let position = {}
+      if (anchor?.width) {
+        const area = screen.getDisplayMatching(anchor).workArea
+        const below = anchor.y < area.y + area.height / 2
+        position = {
+          x: Math.round(Math.min(Math.max(anchor.x + anchor.width / 2 - width / 2, area.x + 8), area.x + area.width - width - 8)),
+          y: Math.round(below ? Math.max(anchor.y + anchor.height + 6, area.y + 8) : Math.min(anchor.y - height - 6, area.y + area.height - height - 8)),
+        }
+      }
+      quickWindow = new BrowserWindow({
+        width, height, ...position,
+        resizable: false, minimizable: false, maximizable: false, fullscreenable: false,
+        alwaysOnTop: true, skipTaskbar: true, show: false,
+        title: 'Быстрый запуск — Cue',
+        backgroundColor: windowThemes.lime.color,
+        autoHideMenuBar: true,
+        icon: app.isPackaged ? undefined : developmentIcon,
+        // No preload: the form only talks to the loopback server like any panel page.
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+      })
+      quickWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      const keepOnQuickLaunch = (event, target) => { if (!isTrustedPanelUrl(target, quickLaunchUrl)) event.preventDefault() }
+      quickWindow.webContents.on('will-navigate', keepOnQuickLaunch)
+      quickWindow.webContents.on('will-redirect', keepOnQuickLaunch)
+      quickWindow.once('ready-to-show', () => quickWindow?.show())
+      quickWindow.on('closed', () => { quickWindow = undefined })
+      void quickWindow.loadURL(quickLaunchUrl).catch(error => diagnostics.record({ source: 'quick-launch', error }))
+    }
+    const navigatePanel = view => {
+      if (!trayViews.has(view)) return
+      showMainWindow()
+      mainWindow.webContents.send('desktop:navigate', { view })
+    }
+    const reportTrayError = (source, error) => {
+      diagnostics.record({ source, error })
+      const notice = presentError(error, source)
+      showNotification(notice.title || 'Cue', notice.description || '')
+    }
+    let trayImages
+    const trayIcons = () => {
+      if (trayImages) return trayImages
+      const base = nativeImage.createFromPath(trayIconPath)
+      if (base.isEmpty()) throw new Error('Не удалось загрузить иконку трея.')
+      let badged = nativeImage.createEmpty()
+      try {
+        for (const scaleFactor of base.getScaleFactors()) {
+          const bitmap = base.toBitmap({ scaleFactor })
+          const size = Math.round(Math.sqrt(bitmap.length / 4))
+          badged.addRepresentation({ scaleFactor, buffer: nativeImage.createFromBitmap(badgeBitmap(bitmap), { width: size, height: size, scaleFactor }).toPNG() })
+        }
+      } catch (error) { diagnostics.record({ source: 'tray:badge', error }); badged = base }
+      if (badged.isEmpty()) badged = base
+      if (process.platform === 'darwin') { base.setTemplateImage(true); badged.setTemplateImage(true) }
+      trayImages = { base, badged }
+      return trayImages
+    }
+    let trayStatus = { twitch: null, poll: null }
+    let trayTimer
+    let traySignature = ''
+    const trayActions = {
+      open: showMainWindow,
+      navigate: navigatePanel,
+      quickLaunch: openQuickLaunch,
+      setPollVisible: visible => {
+        const poll = serverApp?.store.snapshot().poll
+        if (!poll) return
+        api.post('/api/command', { type: 'visibility', pollId: poll.id, visible })
+          .then(() => updateTrayStatus())
+          .catch(error => reportTrayError('tray:overlay', error))
+      },
+      checkUpdates: () => void checkForUpdates({ manual: true }),
+      applyUpdate: () => {
+        showMainWindow()
+        applyUpdate().catch(error => reportTrayError('tray:update', error))
+      },
+      quit: () => {
+        isQuitting = true
+        app.quit()
+      },
+    }
+    refreshTray = () => {
+      if (!tray) return
+      const notice = notices.snapshot()
+      const state = { ...trayStatus, notice, updatesChecking, updatesAvailable: true }
+      const marked = Boolean(notice?.visible)
+      const signature = JSON.stringify([state, marked])
+      if (signature === traySignature) return
+      traySignature = signature
+      tray.setImage(marked ? trayIcons().badged : trayIcons().base)
+      tray.setToolTip(marked ? `Cue · ${updateNoticeLabel(notice)}` : 'Cue')
+      tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate(state, trayActions)))
+    }
+    const updateTrayStatus = async () => {
+      if (!tray || !serverApp) return
+      const twitch = await api.get('/api/twitch').catch(() => null)
+      const poll = serverApp?.store.snapshot().poll
+      trayStatus = {
+        twitch: twitch && { phase: twitch.phase, displayName: twitch.displayName || '', login: twitch.login || '' },
+        poll: poll ? { visible: poll.visible } : null,
+      }
+      refreshTray()
+    }
     const syncTray = () => {
       if (!desktopPreferences.runInBackground && !startupTrayActive) {
+        clearInterval(trayTimer)
+        trayTimer = undefined
         tray?.destroy()
         tray = undefined
         return
       }
       if (tray) return
-      const image = nativeImage.createFromPath(trayIconPath)
-      if (image.isEmpty()) throw new Error('Не удалось загрузить иконку трея.')
-      if (process.platform === 'darwin') image.setTemplateImage(true)
-      tray = new Tray(image)
+      tray = new Tray(trayIcons().base)
       tray.setToolTip('Cue')
-      tray.setContextMenu(Menu.buildFromTemplate([
-        { label: 'Открыть Cue', click: showMainWindow },
-        { type: 'separator' },
-        {
-          label: 'Выйти',
-          click: () => {
-            isQuitting = true
-            app.quit()
-          },
-        },
-      ]))
+      traySignature = ''
+      refreshTray()
       tray.on('click', showMainWindow)
+      trayTimer = setInterval(() => void updateTrayStatus(), 4000)
+      void updateTrayStatus()
     }
     revealMainWindow = showMainWindow
     const preferencesSnapshot = () => ({
@@ -250,15 +492,20 @@ else {
     handleDesktop('versions:check', () => versions.check())
     handleDesktop('versions:download', branch => versions.download(branch))
     handleDesktop('versions:healthy', () => versions.markHealthy())
-    handleDesktop('versions:activate', async branch => {
+    activateVersion = async branch => {
       const target = await versions.activate(branch)
       if (!target) return false
       isQuitting = true
       if (serverApp) {await serverApp.close(); serverApp = undefined}
-      app.relaunch({execPath:target,args:[]})
+      app.relaunch({execPath:target,args:['--cue-redirected']})
       app.quit()
       return true
-    })
+    }
+    handleDesktop('versions:activate', branch => activateVersion(branch))
+    handleDesktop('update-notice:get', () => notices.snapshot())
+    handleDesktop('update-notice:snooze', version => notices.snooze(version))
+    handleDesktop('update-notice:dismiss', version => notices.dismiss(version))
+    handleDesktop('update-notice:apply', () => applyUpdate())
     handleDesktop('updates:check', () => updates.check())
     handleDesktop('updates:download', () => updates.download())
     handleDesktop('updates:install', () => updates.install())
@@ -293,7 +540,10 @@ else {
       if ('runInBackground' in patch) {
         syncTray()
       }
-      if ('updateChannel' in patch) updates.setChannel(desktopPreferences.updateChannel)
+      if ('updateChannel' in patch) {
+        updates.setChannel(desktopPreferences.updateChannel)
+        void syncNotices()
+      }
       return preferencesSnapshot()
     })
     const handleStreamDock = handleDesktop
@@ -349,6 +599,8 @@ else {
     mainWindow.webContents.on('will-navigate', restrictNavigation)
     mainWindow.webContents.on('will-redirect', restrictNavigation)
     mainWindow.once('ready-to-show', () => {
+      trace('main window ready')
+      closeSplash()
       if (startupTrayActive) {
         mainWindow.setSkipTaskbar(true)
         return
@@ -362,8 +614,15 @@ else {
       const image = await mainWindow.webContents.capturePage()
       await writeFile(process.env.STREAM_POLLS_SCREENSHOT, image.toPNG())
     }
-    // Downloads and version changes are always explicit in Settings.
+    // Checks run quietly in the background; downloads and version changes stay explicit.
+    void syncNotices()
+    setTimeout(() => void checkForUpdates(), 15_000)
+    setInterval(() => void checkForUpdates(), 6 * 60 * 60 * 1000)
+    // Lets an expired "Позже" bring the banner and tray mark back without a new check.
+    setInterval(() => notices.refresh(), 10 * 60 * 1000)
   } catch (error) {
+    trace(`startup failed: ${error instanceof Error ? error.stack || error.message : String(error)}`)
+    closeSplash()
     diagnostics.record({ source: 'startup', error })
     await diagnostics.flush()
     const message = error?.code === 'EADDRINUSE'

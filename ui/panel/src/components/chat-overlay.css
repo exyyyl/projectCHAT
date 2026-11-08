@@ -12,7 +12,10 @@
 .cue-chat-body { min-width: 0; max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; }
 .cue-chat-body .chat-emote { height: var(--chat-emote-size); width: auto; max-width: min(5em, 100%); object-fit: contain; vertical-align: middle; }
 .cue-chat-overlay[data-style='minimal'] .cue-chat-message { background: transparent; padding: .2em .15em; text-shadow: 0 1px 3px rgb(0 0 0 / 65%); }
-.cue-chat-overlay[data-style='minimal'] .cue-chat-author { display: inline-flex; margin-right: .45em; font-size: .9em; vertical-align: baseline; }
+.cue-chat-overlay[data-style='minimal'] .cue-chat-author { display: inline; margin-right: .45em; font-size: .9em; }
+/* Inline (not flex) so the nickname shares the message text baseline; badges sit on it. */
+.cue-chat-overlay[data-style='minimal'] .cue-chat-badge { display: inline-block; margin-right: .22em; vertical-align: -.2em; }
+.cue-chat-overlay[data-style='minimal'] .cue-chat-author time { margin-left: .4em; }
 .cue-chat-overlay[data-style='minimal'] .cue-chat-body { display: inline; }
 .cue-chat-overlay[data-style='bubble'] .cue-chat-slot { max-width: 95%; align-self: flex-start; }
 .cue-chat-overlay[data-align='right'] .cue-chat-slot { align-self: flex-end; width: 100%; }

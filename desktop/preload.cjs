@@ -19,6 +19,20 @@ contextBridge.exposeInMainWorld('streamPollsDesktop', {
   installUpdate: () => ipcRenderer.invoke('updates:install'),
   getPreferences: () => ipcRenderer.invoke('desktop:preferences:get'),
   setPreferences: preferences => ipcRenderer.invoke('desktop:preferences:set', preferences),
+  getUpdateNotice: () => ipcRenderer.invoke('update-notice:get'),
+  snoozeUpdateNotice: version => ipcRenderer.invoke('update-notice:snooze', version),
+  dismissUpdateNotice: version => ipcRenderer.invoke('update-notice:dismiss', version),
+  applyUpdateNotice: () => ipcRenderer.invoke('update-notice:apply'),
+  onUpdateNotice(callback) {
+    const listener = (_event, notice) => callback(notice)
+    ipcRenderer.on('updates:notice', listener)
+    return () => ipcRenderer.removeListener('updates:notice', listener)
+  },
+  onNavigate(callback) {
+    const listener = (_event, target) => callback(target)
+    ipcRenderer.on('desktop:navigate', listener)
+    return () => ipcRenderer.removeListener('desktop:navigate', listener)
+  },
   onUpdateState(callback) {
     const listener = (_event, state) => callback(state)
     ipcRenderer.on('updates:state', listener)

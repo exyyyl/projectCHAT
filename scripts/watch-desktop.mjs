@@ -7,6 +7,7 @@ export const shouldReloadDesktop = filename =>
 
 export function watchDesktopSources({
   directories,
+  ignore = null,
   onReload,
   watch = watchFiles,
   later = setTimeout,
@@ -17,7 +18,7 @@ export function watchDesktopSources({
   let closed = false;
   const watchers = directories.map(directory => watch(directory, { recursive: true }, (_event, filename) => {
     const changed = filename?.toString();
-    if (closed || !shouldReloadDesktop(changed)) return;
+    if (closed || !shouldReloadDesktop(changed) || ignore?.test(changed.replaceAll('\\', '/'))) return;
     cancel(timer);
     timer = later(() => {
       timer = null;

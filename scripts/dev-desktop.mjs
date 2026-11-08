@@ -93,7 +93,10 @@ try {
     }
     attach(launchDesktop())
     stopWatching = watchDesktopSources({
-      directories: [resolve(root, 'server'), resolve(root, 'desktop')],
+      // public/ holds the shared overlay models the server imports
+      // (e.g. quick-launch-model.js); its build output and fonts are not code.
+      directories: [resolve(root, 'server'), resolve(root, 'desktop'), resolve(root, 'public')],
+      ignore: /^(?:panel-build|fonts)\//u,
       onReload(filename) {
         if (stopping || !desktop || restarting) return
         console.log(`[dev] ${filename} изменён — перезапускаю Cue`)

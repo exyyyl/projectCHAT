@@ -15,14 +15,19 @@ import { createErrorJournal } from './diagnostics.mjs';
 
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
 const productionPanelDir = join(publicDir, 'panel-build');
-const staticFiles = panelDir => ({ '/fonts/widget-fonts.css': ['fonts/widget-fonts.css', 'text/css'], ...Object.fromEntries(widgetFontFiles.map(file => ['/fonts/' + file, ['fonts/' + file, 'font/woff2']])), '/': [join(panelDir, 'index.html'), 'text/html', true], '/overlay': ['overlay.html', 'text/html'], '/chat-overlay': [join(panelDir, 'chat-overlay.html'), 'text/html', true], '/contest-overlay': [join(panelDir, 'contest-overlay.html'), 'text/html', true], '/overlay.js': ['overlay.js', 'text/javascript'], '/shared.js': ['shared.js', 'text/javascript'], '/widget-model.js': ['widget-model.js', 'text/javascript'], '/widget-fonts.js': ['widget-fonts.js', 'text/javascript'], '/widget.css': ['widget.css', 'text/css'], '/style.css': ['style.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/favicon.png': ['favicon.png', 'image/png'], '/fonts/geist-cyrillic.woff2': ['fonts/geist-cyrillic.woff2', 'font/woff2'], '/fonts/geist-latin.woff2': ['fonts/geist-latin.woff2', 'font/woff2'] });
+const staticFiles = panelDir => ({ '/fonts/widget-fonts.css': ['fonts/widget-fonts.css', 'text/css'], ...Object.fromEntries(widgetFontFiles.map(file => ['/fonts/' + file, ['fonts/' + file, 'font/woff2']])), '/': [join(panelDir, 'index.html'), 'text/html', true], '/overlay': ['overlay.html', 'text/html'], '/chat-overlay': [join(panelDir, 'chat-overlay.html'), 'text/html', true], '/contest-overlay': [join(panelDir, 'contest-overlay.html'), 'text/html', true], '/quick-launch': [join(panelDir, 'quick-launch.html'), 'text/html', true], '/overlay.js': ['overlay.js', 'text/javascript'], '/shared.js': ['shared.js', 'text/javascript'], '/widget-model.js': ['widget-model.js', 'text/javascript'], '/widget-fonts.js': ['widget-fonts.js', 'text/javascript'], '/widget.css': ['widget.css', 'text/css'], '/style.css': ['style.css', 'text/css'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/favicon.png': ['favicon.png', 'image/png'], '/fonts/geist-cyrillic.woff2': ['fonts/geist-cyrillic.woff2', 'font/woff2'], '/fonts/geist-latin.woff2': ['fonts/geist-latin.woff2', 'font/woff2'] });
 const assetTypes = { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png' };
 const requireThat = (condition, message, status) => { if (!condition) throw new PollError(message, status); };
-export async function createApp({ dataDir, now = Date.now, twitchOptions = {}, emoteOptions = {}, allowedOrigins = [], panelDir = productionPanelDir, diagnostics, appVersion = '' } = {}) {
+export async function createApp({ dataDir, now = Date.now, twitchOptions = {}, emoteOptions = {}, allowedOrigins = [], panelDir = productionPanelDir, diagnostics, appVersion = '', trace = () => {} } = {}) {
   const journal = diagnostics || await createErrorJournal(join(dataDir, 'errors.json'), { version: appVersion || JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version, now });
+  trace('loading state');
   const store = await createStore(join(dataDir, 'state.json'), { now });
+  trace('loading contest');
   const contest = await createContest(join(dataDir, 'contest.json'), { now });
+  // SQLite work is synchronous; a huge or damaged chat.sqlite would stall here.
+  trace('opening chat archive');
   const chat = await createChatArchive(join(dataDir, 'chat.sqlite'), { now });
+  trace('loading Twitch');
   const twitch = await createTwitch({ filename: join(dataDir, 'twitch.json'), store, now, clientId: TWITCH_CLIENT_ID, onError: error => journal.record({ source: 'twitch', error }), onChatModeration: (channelId, target) => chat.markDeleted(channelId, target), onChatMessage: message => Promise.allSettled([message.kind === 'activity' ? Promise.resolve() : contest.chat(message), Promise.resolve().then(() => chat.add(message))]), ...twitchOptions });
   const emotes = createChatEmotes({ twitch, now, ...emoteOptions });
   if (twitch.snapshot().error) journal.record({ source: 'twitch:startup', error: twitch.snapshot().error });
