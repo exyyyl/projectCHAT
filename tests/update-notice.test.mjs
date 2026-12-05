@@ -38,6 +38,23 @@ test('electron-updater offer wins and only counts when newer than the running bu
   assert.equal(downloading.progress, 42)
 })
 
+test('the same release uses the recoverable ZIP unless the installer download has already started', () => {
+  const update = { phase: 'available', availableVersion: '0.9.0', releaseNotes: ['Новое'] }
+  const versions = withSlots('0.9.0', null)
+  const input = { currentVersion: '0.8.4', update, versions }
+  const candidate = resolveUpdateCandidate(input)
+  assert.equal(candidate.source, 'versions')
+  assert.deepEqual(candidate.releaseNotes, ['Новое'])
+  assert.equal(resolveUpdateCandidate({
+    ...input, update: { ...update, phase: 'downloading', progress: 10 },
+  }).source, 'updater')
+  assert.equal(resolveUpdateCandidate({
+    ...input,
+    update: { ...update, availableVersion: '1.0.0' },
+    versions: { ...versions, phase: 'unpacking', target: 'stable' },
+  }).source, 'versions')
+})
+
 test('stable users are never offered a beta', () => {
   assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', versions: withSlots(null, '0.9.0-beta.1') }), null)
   assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', update: { phase: 'available', availableVersion: '0.9.0-beta.1' } }), null)

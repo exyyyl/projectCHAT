@@ -82,29 +82,11 @@ jobs:
             throw "$env:UPDATE_CHANNEL.yml does not contain version $env:APP_VERSION"
           }
 
-      - name: Smoke test installed Cue
+      - name: Smoke test upgrade from the previous stable release
         shell: pwsh
-        run: |
-          $installer = "release/Cue-Setup-$env:APP_VERSION.exe"
-          $install = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
-          if ($install.ExitCode -ne 0) { throw "Cue installer exited with $($install.ExitCode)" }
-
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Cue\Cue.exe'
-          $startupLog = Join-Path $env:APPDATA 'Stream Polls\logs\startup.log'
-          if (-not (Test-Path -LiteralPath $exe)) { throw "Cue.exe was not installed at $exe" }
-          try {
-            Start-Process -FilePath $exe
-            $deadline = (Get-Date).AddSeconds(60)
-            do {
-              $log = if (Test-Path -LiteralPath $startupLog) { Get-Content -LiteralPath $startupLog -Raw } else { '' }
-              if ($log -match 'startup failed:') { throw $log }
-              if ($log -match 'main window ready' -and $log -match 'window loaded' -and (Get-Process Cue -ErrorAction SilentlyContinue)) { exit 0 }
-              Start-Sleep -Seconds 1
-            } until ((Get-Date) -ge $deadline)
-            throw "Cue did not load its main window. $log"
-          } finally {
-            Get-Process Cue -ErrorAction SilentlyContinue | Stop-Process
-          }
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/smoke-windows-upgrade.ps1 -Version $env:APP_VERSION
 
       - name: Keep installer as workflow artifact
         uses: actions/upload-artifact@v7

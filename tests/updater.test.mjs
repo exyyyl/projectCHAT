@@ -18,6 +18,16 @@ class FakeUpdater extends EventEmitter {
   quitAndInstall() { this.installs++ }
 }
 
+test('a background update check leaves a downloaded installer ready to install', async () => {
+  const updater = new FakeUpdater()
+  const controller = createUpdateController({ autoUpdater: updater, currentVersion: '0.2.0', isPackaged: true, updateUrl: 'https://updates.example.test' })
+  await controller.check()
+  await controller.download()
+  assert.equal((await controller.check()).phase, 'ready')
+  assert.equal(updater.checks, 1)
+  assert.equal(controller.install(), true)
+})
+
 test('desktop updater waits for explicit download and install actions', async () => {
   const updater = new FakeUpdater()
   const states = []

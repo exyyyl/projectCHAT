@@ -72,8 +72,9 @@ else {
   let redirectTarget = null
   // A copy started by a redirect carries this flag and never redirects again.
   const redirected = process.argv.includes('--cue-redirected')
+  const installerLaunch = process.platform === 'win32' && process.argv.includes('--updated')
   trace(`checking local versions${redirected ? ' (redirected)' : ''}`)
-  try { redirectTarget = await versions.initialize({ redirected }) }
+  try { redirectTarget = await versions.initialize({ redirected, installerLaunch }) }
   catch (error) { diagnostics.record({ source: 'versions:initialize', error }); trace(`local versions unavailable: ${error instanceof Error ? error.message : String(error)}`) }
   if (versions.snapshot().message) trace(`versions: ${versions.snapshot().message}`)
   if (redirectTarget) {
@@ -88,6 +89,37 @@ else {
     revealMainWindow?.()
   })
   app.on('activate', () => revealMainWindow?.())
+
+  let splash
+  const closeSplash = () => {
+    if (splash && !splash.isDestroyed()) splash.destroy()
+    splash = undefined
+  }
+  let panelHealthy = false
+  const handleStartupFailure = async error => {
+    trace(`startup failed: ${error instanceof Error ? error.stack || error.message : String(error)}`)
+    closeSplash()
+    diagnostics.record({ source: 'startup', error })
+    await diagnostics.flush()
+    try {
+      const fallback = await versions.rollbackStartup()
+      if (fallback) {
+        trace(`restoring previous version at ${fallback}`)
+        try { await serverApp?.close() }
+        catch (error) { trace(`server shutdown failed: ${error.message}`) }
+        app.relaunch({ execPath: fallback, args: ['--cue-redirected'] })
+        app.exit(0)
+        return
+      }
+    } catch (error) {
+      trace(`startup recovery failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    const message = error?.code === 'EADDRINUSE'
+      ? 'Другая копия Cue уже работает. Закройте её и попробуйте запустить приложение снова.'
+      : Object.values(presentError(error, 'startup')).filter(Boolean).join('. ')
+    await dialog.showMessageBox({ type: 'error', title: 'Cue', message: 'Не удалось запустить приложение', detail: message })
+    app.quit()
+  }
 
   const start = async () => {
   trace('ready')
@@ -112,11 +144,6 @@ else {
 
   // Visible right away, before the chat database and server load, so a slow
   // or stuck start is never just a background process without a window.
-  let splash
-  const closeSplash = () => {
-    if (splash && !splash.isDestroyed()) splash.destroy()
-    splash = undefined
-  }
   if (!startupTrayActive) {
     try {
       splash = new BrowserWindow({
@@ -277,7 +304,7 @@ else {
     return false
   }
 
-  try {
+  const openMainWindow = async () => {
     trace('starting local server')
     const branch = versionChannel(app.getVersion())
     if (app.isPackaged && branch === 'beta') { trace('preparing beta data'); await seedBetaData(userDataPath) }
@@ -491,7 +518,12 @@ else {
     handleDesktop('versions:get', () => versions.snapshot())
     handleDesktop('versions:check', () => versions.check())
     handleDesktop('versions:download', branch => versions.download(branch))
-    handleDesktop('versions:healthy', () => versions.markHealthy())
+    handleDesktop('versions:healthy', async () => {
+      if (panelHealthy) return
+      await versions.markHealthy()
+      if (!panelHealthy) trace('panel healthy')
+      panelHealthy = true
+    })
     activateVersion = async branch => {
       const target = await versions.activate(branch)
       if (!target) return false
@@ -620,23 +652,15 @@ else {
     setInterval(() => void checkForUpdates(), 6 * 60 * 60 * 1000)
     // Lets an expired "Позже" bring the banner and tray mark back without a new check.
     setInterval(() => notices.refresh(), 10 * 60 * 1000)
-  } catch (error) {
-    trace(`startup failed: ${error instanceof Error ? error.stack || error.message : String(error)}`)
-    closeSplash()
-    diagnostics.record({ source: 'startup', error })
-    await diagnostics.flush()
-    const message = error?.code === 'EADDRINUSE'
-      ? 'Другая копия Cue уже работает. Закройте её и попробуйте запустить приложение снова.'
-      : Object.values(presentError(error, 'startup')).filter(Boolean).join('. ')
-    await dialog.showMessageBox({ type: 'error', title: 'Cue', message: 'Не удалось запустить приложение', detail: message })
-    app.quit()
   }
+  await openMainWindow()
   }
 
   trace('waiting for ready')
-  void app.whenReady().then(start)
+  void app.whenReady().then(start).catch(handleStartupFailure)
   app.on('window-all-closed', () => {
-    if (!desktopPreferences.runInBackground) app.quit()
+    // Closing a startup splash must leave time for recovery or the error dialog.
+    if (mainWindow && !desktopPreferences.runInBackground) app.quit()
   })
   app.on('before-quit', () => {
     isQuitting = true

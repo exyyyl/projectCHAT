@@ -98,7 +98,7 @@ export function createUpdateController({ autoUpdater, currentVersion, currentRel
     },
     async check() {
       if (!isPackaged || !updateUrl) return { ...state }
-      if (['checking', 'downloading'].includes(state.phase)) return { ...state }
+      if (['checking', 'downloading', 'ready'].includes(state.phase)) return { ...state }
       publish({ phase: 'checking', message: '' })
       try { await autoUpdater.checkForUpdates() }
       catch (error) { publish({ phase: 'error', message: cleanError(error) }) }

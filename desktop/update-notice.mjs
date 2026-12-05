@@ -9,7 +9,8 @@ const newer = (version, current) => validVersion(version) && validVersion(curren
 
 /**
  * Picks the one version worth telling the user about.
- * The installer feed (electron-updater) wins; the version manager is a fallback.
+ * The version manager can roll back a ZIP update. Use the installer for releases
+ * without an equivalent ZIP, and keep an installer download once it has started.
  * Stable users are never offered a beta. Beta users may be offered a newer stable:
  * a beta is never older than stable, and the manager reports STALE_BETA via
  * `notices.beta` (with no beta descriptor) when stable has overtaken it.
@@ -18,8 +19,8 @@ export function resolveUpdateCandidate({ currentVersion, preferredChannel = 'sta
   if (!validVersion(currentVersion)) return null
   const allowBeta = preferredChannel === 'beta' || versionChannel(currentVersion) === 'beta'
   const allowed = version => allowBeta || versionChannel(version) === 'stable'
-  if (update && updaterPhases.has(update.phase) && newer(update.availableVersion, currentVersion) && allowed(update.availableVersion))
-    return {
+  const installer = update && updaterPhases.has(update.phase) && newer(update.availableVersion, currentVersion) && allowed(update.availableVersion)
+    ? {
       version: update.availableVersion,
       channel: versionChannel(update.availableVersion),
       source: 'updater',
@@ -27,7 +28,8 @@ export function resolveUpdateCandidate({ currentVersion, preferredChannel = 'sta
       progress: update.phase === 'downloading' ? Math.max(0, Math.min(100, Number(update.progress) || 0)) : update.phase === 'ready' ? 100 : 0,
       releaseNotes: Array.isArray(update.releaseNotes) ? update.releaseNotes.slice(0, 6) : [],
     }
-  if (!versions?.supported) return null
+    : null
+  if (!versions?.supported || (installer && installer.phase !== 'available')) return installer
   let best = null
   for (const branch of allowBeta ? ['stable', 'beta'] : ['stable']) {
     if (branch === 'beta' && versions.notices?.beta) continue
@@ -35,15 +37,16 @@ export function resolveUpdateCandidate({ currentVersion, preferredChannel = 'sta
     if (!newer(version, currentVersion) || versionChannel(version) !== branch) continue
     if (!best || compareVersions(version, best.version) > 0) best = { version, channel: branch }
   }
-  if (!best) return null
+  if (!best) return installer
   const busy = versions.target === best.channel && ['downloading', 'unpacking', 'restarting'].includes(versions.phase)
+  if (!busy && installer && compareVersions(installer.version, best.version) > 0) return installer
   const installed = versions.slots[best.channel].installedVersion === best.version
   return {
     ...best,
     source: 'versions',
     phase: busy ? 'downloading' : installed ? 'ready' : 'available',
     progress: busy ? Math.max(0, Math.min(100, Number(versions.progress) || 0)) : installed ? 100 : 0,
-    releaseNotes: [],
+    releaseNotes: installer?.version === best.version ? installer.releaseNotes : [],
   }
 }
 

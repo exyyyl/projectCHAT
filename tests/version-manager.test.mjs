@@ -258,6 +258,69 @@ test("an installer update starts instead of redirecting to an older cached relea
   assert.equal(await readFile(target, "utf8"), "test executable");
 });
 
+test("a newer stable installer takes over from an older selected beta even when both slots are cached", async () => {
+  const f = await fixture();
+  const manager = createVersionManager(f.options);
+  assert.equal(await manager.initialize(), null);
+  await manager.download("stable");
+  await manager.download("beta");
+  const target = await manager.activate("beta");
+  const beta = createVersionManager({
+    ...f.options,
+    currentVersion: "1.2.0-beta.1",
+    executable: target,
+  });
+  assert.equal(await beta.initialize({ redirected: true }), null);
+  await beta.markHealthy();
+
+  const upgraded = createVersionManager({ ...f.options, currentVersion: "1.3.0" });
+  assert.equal(await upgraded.initialize(), null);
+  assert.equal(upgraded.snapshot().slots.stable.current, true);
+  assert.equal(upgraded.snapshot().slots.beta.installedVersion, "1.2.0-beta.1");
+});
+
+test("a startup error can restore a verified previous copy before the user reopens Cue", async () => {
+  const f = await fixture();
+  const manager = createVersionManager(f.options);
+  await manager.initialize();
+  assert.equal(await manager.rollbackStartup(), null);
+  await manager.download("stable");
+  const target = await manager.activate("stable");
+  const failed = createVersionManager({
+    ...f.options,
+    currentVersion: "1.1.0",
+    executable: target,
+  });
+  assert.equal(await failed.initialize({ redirected: true }), null);
+  assert.equal(await failed.rollbackStartup(), await realpath(f.exe));
+  assert.equal(await failed.rollbackStartup(), null);
+
+  const restored = createVersionManager(f.options);
+  assert.equal(await restored.initialize({ redirected: true }), null);
+  assert.equal(restored.snapshot().slots.stable.current, true);
+});
+
+test("the first NSIS launch uses the replaced executable and registers it only in its new channel", async () => {
+  const f = await fixture();
+  const manager = createVersionManager(f.options);
+  await manager.initialize();
+  await manager.download("beta");
+  const target = await manager.activate("beta");
+  const beta = createVersionManager({
+    ...f.options,
+    currentVersion: "1.2.0-beta.1",
+    executable: target,
+  });
+  await beta.initialize({ redirected: true });
+  await beta.markHealthy();
+
+  const installed = createVersionManager({ ...f.options, currentVersion: "1.1.0-beta.1" });
+  assert.equal(await installed.initialize({ installerLaunch: true }), null);
+  assert.equal(installed.snapshot().slots.beta.current, true);
+  assert.equal(installed.snapshot().slots.stable.installedVersion, null);
+  assert.equal(await createVersionManager({ ...f.options, currentVersion: "1.1.0-beta.1" }).initialize(), null);
+});
+
 test("corrupt archives never replace the registered branch and retry removes staging data", async () => {
   const f = await fixture();
   f.artifacts.beta.descriptor.sha512 = Buffer.alloc(64, 1).toString("base64");

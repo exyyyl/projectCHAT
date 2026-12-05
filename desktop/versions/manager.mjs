@@ -160,6 +160,14 @@ export function createVersionManager({
     });
     await rename(file + ".tmp", file);
   }
+  function restorePrevious() {
+    const previous = registry.pending.previous;
+    if (same(registry.installed[previous.channel], registry.active))
+      registry.installed[previous.channel] = previous;
+    registry.active = previous;
+    registry.pending = null;
+    state.message = "Предыдущая версия не завершила запуск. Выполнен возврат.";
+  }
   const snapshot = () => ({
     ...structuredClone(state),
     slots: Object.fromEntries(
@@ -213,7 +221,7 @@ export function createVersionManager({
   }
   return {
     snapshot,
-    async initialize({ redirected = false } = {}) {
+    async initialize({ redirected = false, installerLaunch = false } = {}) {
       if (!supported) return null;
       await mkdir(root, { recursive: true });
       // An interrupted download leaves a staging folder behind; it is never reused.
@@ -262,14 +270,20 @@ export function createVersionManager({
         samePath(record.executable, executable)
           ? currentRecord
           : record;
+      const startFromInstaller = installerLaunch && currentRecord.kind === "installed";
       registry.active = refresh(registry.active);
       if (registry.pending)
         registry.pending.previous = refresh(registry.pending.previous);
       for (const key of channels) {
         if (registry.installed[key]) {
-          registry.installed[key] = refresh(registry.installed[key]);
+          const record = refresh(registry.installed[key]);
+          if (record.channel !== key) {
+            delete registry.installed[key];
+            continue;
+          }
           try {
-            await resolveRecord(registry.installed[key]);
+            await resolveRecord(record);
+            registry.installed[key] = record;
           } catch {
             delete registry.installed[key];
           }
@@ -281,7 +295,7 @@ export function createVersionManager({
         record.channel === currentChannel &&
         compareVersions(currentVersion, record.version) >= 0;
       if (
-        !registry.installed[currentChannel] ||
+        startFromInstaller || !registry.installed[currentChannel] ||
         supersedesCachedVersion(registry.installed[currentChannel])
       )
         registry.installed[currentChannel] = currentRecord;
@@ -293,12 +307,15 @@ export function createVersionManager({
         (registry.pending.attempts === 1 ||
           (!redirected && !same(registry.active, currentRecord)))
       ) {
-        registry.active = registry.pending.previous;
-        registry.pending = null;
-        state.message =
-          "Предыдущая версия не завершила запуск. Выполнен возврат.";
+        restorePrevious();
       }
-      if (supersedesCachedVersion(registry.active)) {
+      const staleSelectedBeta =
+        currentRecord.kind === "installed" &&
+        currentChannel === "stable" &&
+        registry.active?.kind === "bundle" &&
+        registry.active.channel === "beta" &&
+        compareVersions(currentVersion, registry.active.version) > 0;
+      if (startFromInstaller || supersedesCachedVersion(registry.active) || staleSelectedBeta) {
         registry.active = currentRecord;
         registry.pending = null;
       }
@@ -329,6 +346,14 @@ export function createVersionManager({
       if (registry.pending) registry.pending.attempts = 1;
       await save();
       return null;
+    },
+    async rollbackStartup() {
+      if (!supported || registry.pending?.attempts !== 1) return null;
+      const target = await resolveRecord(registry.pending.previous).catch(() => null);
+      if (!target || samePath(target, executable)) return null;
+      restorePrevious();
+      await save();
+      return target;
     },
     async markHealthy() {
       if (!supported) return;
