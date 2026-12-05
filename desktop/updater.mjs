@@ -1,3 +1,8 @@
+import semver from 'semver'
+
+export const isStableVersion = version => typeof version === 'string' && semver.valid(version) !== null && semver.prerelease(version) === null
+export const isNewStableVersion = (version, current) => isStableVersion(version) && typeof current === 'string' && semver.valid(current) !== null && semver.gt(version, current)
+
 const cleanError = error => {
   const message = error instanceof Error ? error.message : String(error || 'Неизвестная ошибка')
   return message.replace(/^Error:\s*/u, '').slice(0, 240)
@@ -15,8 +20,6 @@ const cleanReleaseNotes = value => {
     .map(note => note.slice(0, 180))
 }
 
-const normalizeChannel = value => value === 'beta' ? 'beta' : 'stable'
-
 const updateFeed = updateUrl => {
   const github = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases(?:\/|$)/iu.exec(updateUrl)
   return github
@@ -31,16 +34,14 @@ const restingState = ({ isPackaged, updateUrl }) => ({
     : updateUrl ? '' : 'Адрес обновлений ещё не настроен.',
 })
 
-export function createUpdateController({ autoUpdater, currentVersion, currentReleaseNotes = '', channel = 'stable', isPackaged, updateUrl, emit = () => {} }) {
+export function createUpdateController({ autoUpdater, currentVersion, currentReleaseNotes = '', isPackaged, updateUrl, emit = () => {} }) {
   const installedReleaseNotes = cleanReleaseNotes(currentReleaseNotes)
-  let selectedChannel = normalizeChannel(channel)
   let state = {
     phase: restingState({ isPackaged, updateUrl }).phase,
     currentVersion,
     availableVersion: null,
     progress: 0,
     releaseNotes: installedReleaseNotes,
-    channel: selectedChannel,
     message: restingState({ isPackaged, updateUrl }).message,
   }
   const publish = patch => {
@@ -53,49 +54,40 @@ export function createUpdateController({ autoUpdater, currentVersion, currentRel
     autoUpdater.autoDownload = false
     autoUpdater.autoInstallOnAppQuit = false
     autoUpdater.setFeedURL(updateFeed(updateUrl))
-    const applyChannel = () => {
-      autoUpdater.channel = selectedChannel === 'beta' ? 'beta' : 'latest'
-      autoUpdater.allowPrerelease = selectedChannel === 'beta'
-      autoUpdater.allowDowngrade = false
-    }
-    applyChannel()
+    autoUpdater.channel = 'latest'
+    autoUpdater.allowPrerelease = false
+    autoUpdater.allowDowngrade = false
+    const publishCurrent = () => publish({ phase: 'current', availableVersion: null, progress: 0, releaseNotes: installedReleaseNotes, message: 'Установлена последняя версия.' })
     autoUpdater.on('checking-for-update', () => publish({ phase: 'checking', message: '' }))
-    autoUpdater.on('update-available', info => publish({
-      phase: 'available',
-      availableVersion: info.version,
-      progress: 0,
-      releaseNotes: cleanReleaseNotes(info.releaseNotes),
-      message: '',
-    }))
-    autoUpdater.on('update-not-available', () => publish({ phase: 'current', availableVersion: null, progress: 0, releaseNotes: installedReleaseNotes, message: 'Установлена последняя версия.' }))
-    autoUpdater.on('download-progress', info => publish({ phase: 'downloading', progress: Math.round(info.percent), message: '' }))
-    autoUpdater.on('update-downloaded', info => publish({
-      phase: 'ready',
-      availableVersion: info.version,
-      progress: 100,
-      releaseNotes: cleanReleaseNotes(info.releaseNotes).length ? cleanReleaseNotes(info.releaseNotes) : state.releaseNotes,
-      message: 'Обновление готово к установке.',
-    }))
+    autoUpdater.on('update-available', info => {
+      if (!isNewStableVersion(info.version, currentVersion)) return publishCurrent()
+      return publish({
+        phase: 'available',
+        availableVersion: info.version,
+        progress: 0,
+        releaseNotes: cleanReleaseNotes(info.releaseNotes),
+        message: '',
+      })
+    })
+    autoUpdater.on('update-not-available', publishCurrent)
+    autoUpdater.on('download-progress', info => {
+      if (state.phase === 'downloading') publish({ progress: Math.round(info.percent), message: '' })
+    })
+    autoUpdater.on('update-downloaded', info => {
+      if (state.phase !== 'downloading' || info.version !== state.availableVersion) return
+      const notes = cleanReleaseNotes(info.releaseNotes)
+      publish({
+        phase: 'ready',
+        progress: 100,
+        releaseNotes: notes.length ? notes : state.releaseNotes,
+        message: 'Обновление готово к установке.',
+      })
+    })
     autoUpdater.on('error', error => publish({ phase: 'error', message: cleanError(error) }))
   }
 
   return {
     snapshot: () => ({ ...state }),
-    setChannel(channel) {
-      selectedChannel = normalizeChannel(channel)
-      if (isPackaged && updateUrl) {
-        autoUpdater.channel = selectedChannel === 'beta' ? 'beta' : 'latest'
-        autoUpdater.allowPrerelease = selectedChannel === 'beta'
-        autoUpdater.allowDowngrade = false
-      }
-      return publish({
-        ...restingState({ isPackaged, updateUrl }),
-        availableVersion: null,
-        progress: 0,
-        releaseNotes: installedReleaseNotes,
-        channel: selectedChannel,
-      })
-    },
     async check() {
       if (!isPackaged || !updateUrl) return { ...state }
       if (['checking', 'downloading', 'ready'].includes(state.phase)) return { ...state }
@@ -113,7 +105,7 @@ export function createUpdateController({ autoUpdater, currentVersion, currentRel
     },
     install() {
       if (state.phase !== 'ready') return false
-      autoUpdater.quitAndInstall(false, true)
+      autoUpdater.quitAndInstall(true, true)
       return true
     },
   }

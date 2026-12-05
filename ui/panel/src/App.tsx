@@ -129,7 +129,7 @@ function AppContent() {
   const versionReady = Boolean(controller.state)
   useEffect(() => {
     if (versionReady)
-      void window.streamPollsDesktop?.markVersionHealthy?.().catch(() => {})
+      void window.streamPollsDesktop?.reportPanelReady?.().catch(() => {})
   }, [versionReady])
   const contestController = useContestController()
   const showToast = useToast()

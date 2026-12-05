@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { VersionSwitcher } from "./version-switcher"
+import { Download, LoaderCircle, RefreshCw, RotateCw } from "lucide-react"
 
 import appIcon from "@/assets/app-icon.png"
 import { Button } from "@/components/ui/button"
@@ -11,82 +11,151 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/components/ui/toast"
 
 export function UpdateSettings() {
-  const showToast = useToast()
-  const [info, setInfo] = useState<DesktopInfo | null>(null)
+  const toast = useToast()
+  const bridge = window.streamPollsDesktop
   const [update, setUpdate] = useState<DesktopUpdateState | null>(null)
+  const [failedToLoad, setFailedToLoad] = useState(false)
+  const [pending, setPending] = useState(false)
 
   useEffect(() => {
-    const bridge = window.streamPollsDesktop
     if (!bridge) return
     let active = true
-    void bridge.getInfo().then((value) => {
-      if (active) {
-        setInfo(value)
-        setUpdate(value.update)
-      }
+    const unsubscribe = bridge.onUpdateState((state) => {
+      if (active) setUpdate(state)
     })
-    const unsubscribe = bridge.onUpdateState((value) => {
-      if (active) setUpdate(value)
-    })
+    void bridge
+      .getInfo()
+      .then(({ update: state }) => {
+        if (active) setUpdate((current) => current ?? state)
+      })
+      .catch(() => {
+        if (active) setFailedToLoad(true)
+      })
     return () => {
       active = false
       unsubscribe()
     }
-  }, [])
+  }, [bridge])
 
-  useEffect(() => {
-    if (update?.phase === "error")
-      showToast({
-        message: update.message || "Не удалось проверить обновления",
+  if (!bridge)
+    return (
+      <p className="text-sm text-muted-foreground">
+        Обновления доступны в приложении Cue.
+      </p>
+    )
+  if (!update)
+    return failedToLoad ? (
+      <p role="alert" className="text-sm text-muted-foreground">
+        Не удалось загрузить сведения об обновлениях.
+      </p>
+    ) : (
+      <Skeleton
+        className="h-12 w-full max-w-sm"
+        aria-label="Загрузка сведений об обновлениях"
+      />
+    )
+
+  const ready = update.phase === "ready"
+  const available = update.phase === "available"
+  const checking = update.phase === "checking"
+  const downloading = update.phase === "downloading"
+  const unavailable =
+    update.phase === "development" || update.phase === "unconfigured"
+  const busy = pending || checking || downloading
+  const ActionIcon =
+    checking || downloading
+      ? LoaderCircle
+      : ready
+        ? RotateCw
+        : available
+          ? Download
+          : RefreshCw
+  const actionLabel = checking
+    ? "Проверяем…"
+    : downloading
+      ? `Загрузка ${update.progress}%`
+      : ready
+        ? "Перезапустить и обновить"
+        : available
+          ? "Скачать обновление"
+          : "Проверить обновления"
+  const run = async () => {
+    setPending(true)
+    try {
+      if (ready) await bridge.installUpdate()
+      else
+        setUpdate(
+          await (available ? bridge.downloadUpdate() : bridge.checkForUpdates())
+        )
+    } catch (error) {
+      toast({
+        message:
+          error instanceof Error ? error.message : "Не удалось обновить Cue.",
         tone: "error",
       })
-  }, [showToast, update?.message, update?.phase])
-
-  const bridge = window.streamPollsDesktop
-  if (!info || !update || !bridge) return <VersionSwitcher />
-
-  const notesVersion = update.availableVersion || info.version
+    } finally {
+      setPending(false)
+    }
+  }
 
   return (
-    <VersionSwitcher>
-      {update.releaseNotes.length > 0 && (
-        <Dialog>
-          <DialogTrigger asChild>
-            <Button size="sm" variant="ghost" className="text-muted-foreground">
-              Что нового
-            </Button>
-          </DialogTrigger>
-          <DialogContent className="max-h-[calc(100vh-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-lg">
-            <div className="flex items-center gap-4 px-6 pt-6 pb-5">
-              <img
-                src={appIcon}
-                alt=""
-                className="size-11 shrink-0 rounded-xl"
-              />
-              <DialogHeader className="min-w-0 gap-1 text-left">
-                <DialogTitle className="text-lg">Что нового</DialogTitle>
-                <DialogDescription>Версия {notesVersion}</DialogDescription>
-              </DialogHeader>
-            </div>
-            <ul className="min-h-0 space-y-2 overflow-y-auto overscroll-contain px-5 pb-5">
-              {update.releaseNotes.slice(0, 3).map((note, index) => (
-                <li
-                  key={note}
-                  className="flex gap-3 rounded-xl bg-surface-subtle px-4 py-3.5 text-sm leading-relaxed"
-                >
-                  <span className="flex size-6 shrink-0 items-center justify-center rounded-lg bg-foreground/6 font-mono text-[10px] text-muted-foreground">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <span className="pt-0.5 text-foreground/85">{note}</span>
-                </li>
-              ))}
-            </ul>
-          </DialogContent>
-        </Dialog>
+    <div className="space-y-4">
+      <div className="flex items-center gap-3">
+        <img src={appIcon} alt="" className="size-10 shrink-0 rounded-xl" />
+        <div>
+          <p className="text-sm font-medium">Cue {update.currentVersion}</p>
+          <p role="status" className="text-sm text-muted-foreground">
+            {update.message ||
+              (update.availableVersion
+                ? `Доступна версия ${update.availableVersion}`
+                : "Cue проверяет обновления автоматически.")}
+          </p>
+        </div>
+      </div>
+      {downloading && (
+        <progress
+          className="h-1 w-full accent-brand"
+          aria-label="Загрузка обновления"
+          max={100}
+          value={update.progress}
+        />
       )}
-    </VersionSwitcher>
+      <div className="flex flex-wrap gap-2">
+        {!unavailable && (
+          <Button size="sm" disabled={busy} onClick={() => void run()}>
+            <ActionIcon
+              className={checking || downloading ? "animate-spin" : undefined}
+            />
+            {actionLabel}
+          </Button>
+        )}
+        {update.releaseNotes.length > 0 && (
+          <Dialog>
+            <DialogTrigger asChild>
+              <Button size="sm" variant="ghost">
+                Что нового
+              </Button>
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>Что нового</DialogTitle>
+                <DialogDescription>
+                  Версия {update.availableVersion || update.currentVersion}
+                </DialogDescription>
+              </DialogHeader>
+              <ul className="space-y-2 text-sm text-muted-foreground">
+                {update.releaseNotes.map((note, index) => (
+                  <li key={`${index}-${note}`}>{note}</li>
+                ))}
+              </ul>
+            </DialogContent>
+          </Dialog>
+        )}
+      </div>
+    </div>
   )
 }

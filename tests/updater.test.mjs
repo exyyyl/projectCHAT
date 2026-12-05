@@ -15,7 +15,7 @@ class FakeUpdater extends EventEmitter {
     this.emit('download-progress', { percent: 42.4 })
     this.emit('update-downloaded', { version: '0.3.0', releaseNotes: '- Новые конкурсы\n- Исправлен Stream Dock' })
   }
-  quitAndInstall() { this.installs++ }
+  quitAndInstall(...args) { this.installs++; this.installArgs = args }
 }
 
 test('a background update check leaves a downloaded installer ready to install', async () => {
@@ -53,33 +53,27 @@ test('desktop updater waits for explicit download and install actions', async ()
 
   assert.equal(controller.install(), true)
   assert.equal(updater.installs, 1)
+  assert.deepEqual(updater.installArgs, [true, true])
 })
 
-test('desktop updater switches between stable and beta GitHub channels', () => {
+test('a legacy beta preference cannot enable prereleases or download a beta offer', async () => {
   const updater = new FakeUpdater()
+  updater.checkForUpdates = async () => updater.emit('update-available', { version: '0.9.0-beta.1' })
   const controller = createUpdateController({
     autoUpdater: updater,
-    currentVersion: '0.7.5',
+    currentVersion: '0.8.7',
     channel: 'beta',
     isPackaged: true,
     updateUrl: 'https://github.com/exyyyl/projectCHAT/releases/latest/download',
   })
-
-  assert.deepEqual(updater.feed, {
-    provider: 'github',
-    owner: 'exyyyl',
-    repo: 'projectCHAT',
-  })
-  assert.equal(updater.channel, 'beta')
-  assert.equal(updater.allowPrerelease, true)
-  assert.equal(updater.allowDowngrade, false)
-  assert.equal(controller.snapshot().channel, 'beta')
-
-  controller.setChannel('stable')
+  assert.deepEqual(updater.feed, { provider: 'github', owner: 'exyyyl', repo: 'projectCHAT' })
   assert.equal(updater.channel, 'latest')
   assert.equal(updater.allowPrerelease, false)
-  assert.equal(controller.snapshot().channel, 'stable')
-  assert.equal(controller.snapshot().phase, 'idle')
+  assert.equal(updater.allowDowngrade, false)
+  assert.equal((await controller.check()).availableVersion, null)
+  await controller.download()
+  assert.equal(updater.downloads, 0)
+  assert.equal(controller.install(), false)
 })
 
 test('desktop updater stays inert when no release source is configured', async () => {
@@ -92,16 +86,13 @@ test('desktop updater stays inert when no release source is configured', async (
   assert.equal(updater.downloads, 0)
   assert.equal(controller.install(), false)
 
-  controller.setChannel('beta')
   assert.equal(controller.snapshot().phase, 'unconfigured')
   assert.match(controller.snapshot().message, /не настроен/u)
 })
 
-test('development updater keeps its explanatory state when channel changes', () => {
+test('development updater explains that updates require the installed app', () => {
   const controller = createUpdateController({ autoUpdater: new FakeUpdater(), currentVersion: '0.7.5', isPackaged: false, updateUrl: '' })
-  controller.setChannel('beta')
   assert.equal(controller.snapshot().phase, 'development')
-  assert.equal(controller.snapshot().channel, 'beta')
   assert.match(controller.snapshot().message, /установленной версии/u)
 })
 

@@ -5,85 +5,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { badgeBitmap, createUpdateNotices, resolveUpdateCandidate, updateNoticeLabel, updateSnoozeMs } from '../desktop/update-notice.mjs'
 
-const versionsState = (patch = {}) => ({
-  supported: true,
-  phase: 'idle',
-  target: null,
-  progress: 0,
-  notices: {},
-  slots: {
-    stable: { installedVersion: '0.8.4', availableVersion: null, updateAvailable: false, current: true },
-    beta: { installedVersion: null, availableVersion: null, updateAvailable: false, current: false },
-  },
-  ...patch,
-})
-const withSlots = (stable, beta, extra = {}) => versionsState({
-  ...extra,
-  slots: {
-    stable: { installedVersion: '0.8.4', availableVersion: stable, updateAvailable: !!stable, current: true },
-    beta: { installedVersion: null, availableVersion: beta, updateAvailable: !!beta, current: false },
-  },
-})
-
-test('electron-updater offer wins and only counts when newer than the running build', () => {
-  const update = { phase: 'available', availableVersion: '0.9.0', progress: 0, releaseNotes: ['Новое'] }
-  const candidate = resolveUpdateCandidate({ currentVersion: '0.8.4', update, versions: withSlots('0.8.5', null) })
-  assert.equal(candidate.source, 'updater')
-  assert.equal(candidate.version, '0.9.0')
-  assert.deepEqual(candidate.releaseNotes, ['Новое'])
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.9.0', update }), null)
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', update: { ...update, phase: 'current' } }), null)
-  const downloading = resolveUpdateCandidate({ currentVersion: '0.8.4', update: { ...update, phase: 'downloading', progress: 42 } })
-  assert.equal(downloading.phase, 'downloading')
-  assert.equal(downloading.progress, 42)
-})
-
-test('the same release uses the recoverable ZIP unless the installer download has already started', () => {
+test('the notification uses the stable installer offer and shows download progress', () => {
   const update = { phase: 'available', availableVersion: '0.9.0', releaseNotes: ['Новое'] }
-  const versions = withSlots('0.9.0', null)
-  const input = { currentVersion: '0.8.4', update, versions }
-  const candidate = resolveUpdateCandidate(input)
-  assert.equal(candidate.source, 'versions')
-  assert.deepEqual(candidate.releaseNotes, ['Новое'])
-  assert.equal(resolveUpdateCandidate({
-    ...input, update: { ...update, phase: 'downloading', progress: 10 },
-  }).source, 'updater')
-  assert.equal(resolveUpdateCandidate({
-    ...input,
-    update: { ...update, availableVersion: '1.0.0' },
-    versions: { ...versions, phase: 'unpacking', target: 'stable' },
-  }).source, 'versions')
+  const currentVersion = '0.8.4'
+  assert.deepEqual(resolveUpdateCandidate({ currentVersion, update }), {
+    version: '0.9.0', phase: 'available', progress: 0, releaseNotes: ['Новое'],
+  })
+  assert.equal(resolveUpdateCandidate({ currentVersion: '0.9.0', update }), null)
+  assert.equal(resolveUpdateCandidate({ currentVersion, update: { ...update, phase: 'current' } }), null)
+  assert.equal(resolveUpdateCandidate({ currentVersion, update: { ...update, phase: 'downloading', progress: 42 } }).progress, 42)
 })
 
-test('stable users are never offered a beta', () => {
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', versions: withSlots(null, '0.9.0-beta.1') }), null)
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', update: { phase: 'available', availableVersion: '0.9.0-beta.1' } }), null)
-  const optedIn = resolveUpdateCandidate({ currentVersion: '0.8.4', preferredChannel: 'beta', versions: withSlots(null, '0.9.0-beta.1') })
-  assert.deepEqual([optedIn.version, optedIn.channel, optedIn.source], ['0.9.0-beta.1', 'beta', 'versions'])
-})
-
-test('beta users move to a newer stable when the beta is stale (STALE_BETA)', () => {
-  const stale = withSlots('0.8.5', null, { notices: { beta: 'Новой беты пока нет' } })
-  const candidate = resolveUpdateCandidate({ currentVersion: '0.8.5-beta.2', preferredChannel: 'beta', versions: stale })
-  assert.deepEqual([candidate.version, candidate.channel], ['0.8.5', 'stable'])
-  // A stale beta descriptor is ignored even if a slot still remembers it.
-  const remembered = withSlots('0.8.5', '0.8.5-beta.3', { notices: { beta: 'Новой беты пока нет' } })
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.5-beta.2', versions: remembered }).version, '0.8.5')
-  // A fresh beta newer than stable is preferred for beta users.
-  const fresh = withSlots('0.8.5', '0.9.0-beta.1')
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.5-beta.2', versions: fresh }).version, '0.9.0-beta.1')
-})
-
-test('version-manager candidate reflects download progress and installed slots', () => {
-  const busy = withSlots('0.9.0', null, { phase: 'downloading', target: 'stable', progress: 37 })
-  assert.deepEqual(
-    (({ phase, progress }) => ({ phase, progress }))(resolveUpdateCandidate({ currentVersion: '0.8.4', versions: busy })),
-    { phase: 'downloading', progress: 37 },
-  )
-  const installed = withSlots('0.9.0', null)
-  installed.slots.stable.installedVersion = '0.9.0'
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', versions: installed }).phase, 'ready')
-  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', versions: { ...installed, supported: false } }), null)
+test('no update notice is shown for a prerelease or a cached ZIP', () => {
+  const update = { phase: 'available', availableVersion: '0.9.0-beta.1' }
+  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4-beta.2', preferredChannel: 'beta', update }), null)
+  assert.equal(resolveUpdateCandidate({ currentVersion: '0.8.4', versions: { supported: true, slots: { stable: { availableVersion: '0.9.0' } } } }), null)
 })
 
 test('snoozed and dismissed versions stay quiet across checks; a newer version speaks again', async () => {

@@ -1,5 +1,3 @@
-import { createVersionManager, seedBetaData, versionDataDirectory } from './versions/manager.mjs'
-import { createVersionSource, versionChannel } from './versions/source.mjs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -9,7 +7,8 @@ import { createApp } from '../server/app.mjs'
 import { createStreamDockManager, createStreamDockPaths } from './stream-dock/manager.mjs'
 import { createProjectChatPluginCompiler } from './stream-dock/compiler.mjs'
 import { createStreamDockProcessAdapter } from './stream-dock/processes.mjs'
-import { createUpdateController } from './updater.mjs'
+import { createUpdateController, isStableVersion } from './updater.mjs'
+import { restoreBetaOnlyData } from './profile-data.mjs'
 import { loadDesktopPreferences, saveDesktopPreferences } from './preferences.mjs'
 import { loginItemQuery, loginItemUpdate, wasLaunchedAtLogin } from './startup.mjs'
 import { windowThemes } from './window-theme.mjs'
@@ -18,7 +17,6 @@ import { createStartupLog } from './startup-log.mjs'
 import { splashHtml } from './splash.mjs'
 import { badgeBitmap, createUpdateNotices, updateNoticeLabel } from './update-notice.mjs'
 import { buildTrayMenuTemplate, createPanelApi, trayViews } from './tray-menu.mjs'
-import { validVersion } from './versions/source.mjs'
 import { createErrorJournal } from '../server/diagnostics.mjs'
 import { presentError } from '../public/error-messages.js'
 
@@ -33,7 +31,6 @@ let tray
 let isQuitting = false
 let revealMainWindow
 let desktopPreferences = { runInBackground: false }
-let onVersionsChange = () => {}
 let startupLog
 const trace = message => {
   startupLog?.write(message)
@@ -56,34 +53,8 @@ const diagnostics = await createErrorJournal(join(userDataPath, 'logs', 'errors.
 process.on('uncaughtExceptionMonitor', error => { diagnostics.record({ source: 'desktop:crash', error }); diagnostics.flushSync() })
 if (!app.isPackaged && process.env.STREAM_POLLS_DEBUG_PORT) app.commandLine.appendSwitch('remote-debugging-port', process.env.STREAM_POLLS_DEBUG_PORT)
 trace('main loaded')
-let runtimeSource
-const versions = createVersionManager({
-  root: join(userDataPath, 'versions'), currentVersion: app.getVersion(), executable: process.execPath,
-  isPackaged: app.isPackaged,
-  source: { describe: branch => {if (!runtimeSource) throw new Error('Источник версий ещё не настроен.'); return runtimeSource.describe(branch)}, download: (...args) => runtimeSource.download(...args) },
-  emit: state => {
-    for (const [branch, message] of Object.entries(state.errors)) diagnostics.record({ source: `versions:${branch}`, error: message })
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('versions:state',state)
-    onVersionsChange(state)
-  },
-})
 if (!app.requestSingleInstanceLock()) { trace('another instance owns the lock'); app.quit() }
 else {
-  let redirectTarget = null
-  // A copy started by a redirect carries this flag and never redirects again.
-  const redirected = process.argv.includes('--cue-redirected')
-  const installerLaunch = process.platform === 'win32' && process.argv.includes('--updated')
-  trace(`checking local versions${redirected ? ' (redirected)' : ''}`)
-  try { redirectTarget = await versions.initialize({ redirected, installerLaunch }) }
-  catch (error) { diagnostics.record({ source: 'versions:initialize', error }); trace(`local versions unavailable: ${error instanceof Error ? error.message : String(error)}`) }
-  if (versions.snapshot().message) trace(`versions: ${versions.snapshot().message}`)
-  if (redirectTarget) {
-    await app.whenReady()
-    const loginLaunch = process.argv.includes('--started-at-login') || (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
-    trace(`redirecting to ${redirectTarget}`)
-    app.relaunch({execPath:redirectTarget,args:['--cue-redirected',...(loginLaunch?['--started-at-login']:[])]})
-    app.exit(0)
-  } else {
   app.setAppUserModelId('ru.projectchat.app')
   app.on('second-instance', () => {
     revealMainWindow?.()
@@ -101,19 +72,6 @@ else {
     closeSplash()
     diagnostics.record({ source: 'startup', error })
     await diagnostics.flush()
-    try {
-      const fallback = await versions.rollbackStartup()
-      if (fallback) {
-        trace(`restoring previous version at ${fallback}`)
-        try { await serverApp?.close() }
-        catch (error) { trace(`server shutdown failed: ${error.message}`) }
-        app.relaunch({ execPath: fallback, args: ['--cue-redirected'] })
-        app.exit(0)
-        return
-      }
-    } catch (error) {
-      trace(`startup recovery failed: ${error instanceof Error ? error.message : String(error)}`)
-    }
     const message = error?.code === 'EADDRINUSE'
       ? 'Другая копия Cue уже работает. Закройте её и попробуйте запустить приложение снова.'
       : Object.values(presentError(error, 'startup')).filter(Boolean).join('. ')
@@ -130,7 +88,7 @@ else {
     : []
   const preferencesPath = join(app.getPath('userData'), 'desktop-preferences.json')
   desktopPreferences = await loadDesktopPreferences(preferencesPath)
-  trace(`preferences loaded: background ${desktopPreferences.runInBackground}, channel ${desktopPreferences.updateChannel}`)
+  trace(`preferences loaded: background ${desktopPreferences.runInBackground}`)
   const loginSettings = app.getLoginItemSettings(loginItemQuery(process.platform))
   const launchedAtLogin = wasLaunchedAtLogin({
     platform: process.platform,
@@ -214,20 +172,19 @@ else {
     )
   } catch { /* release notes are optional for local development */ }
   const updateUrl = process.env.STREAM_POLLS_UPDATE_URL?.trim().replace(/\/$/u, '') || configuredUrl
-  if (app.isPackaged && updateUrl) runtimeSource = createVersionSource(updateUrl)
   let syncNotices = async () => null
   const sendUpdate = state => {
     if (state.phase === 'error') diagnostics.record({ source: 'updates', error: state.message })
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('updates:state', state)
     void syncNotices()
   }
-  const updates = createUpdateController({ autoUpdater, currentVersion: app.getVersion(), currentReleaseNotes, channel: versionChannel(app.getVersion()), isPackaged: app.isPackaged, updateUrl, emit: sendUpdate })
+  const updates = createUpdateController({ autoUpdater, currentVersion: app.getVersion(), currentReleaseNotes, isPackaged: app.isPackaged, updateUrl, emit: sendUpdate })
 
   // Development only: STREAM_POLLS_FAKE_UPDATE=0.9.0 simulates an installer offer,
   // so the banner, tray mark and OS notification can be tried with `npm run desktop`.
   const fakeVersion = !app.isPackaged ? process.env.STREAM_POLLS_FAKE_UPDATE?.trim() || '' : ''
-  let fakeUpdate = validVersion(fakeVersion)
-    ? { phase: 'available', currentVersion: app.getVersion(), availableVersion: fakeVersion, progress: 0, releaseNotes: ['Тестовое обновление для режима разработки'], channel: 'stable', message: '' }
+  let fakeUpdate = isStableVersion(fakeVersion)
+    ? { phase: 'available', currentVersion: app.getVersion(), availableVersion: fakeVersion, progress: 0, releaseNotes: ['Тестовое обновление для режима разработки'], message: '' }
     : null
   const updateSnapshot = () => fakeUpdate ? { ...fakeUpdate } : updates.snapshot()
   let updatesChecking = false
@@ -250,19 +207,16 @@ else {
   await notices.initialize()
   syncNotices = () => notices.sync({
     update: updateSnapshot(),
-    versions: versions.snapshot(),
-    preferredChannel: desktopPreferences.updateChannel,
     currentVersion: app.getVersion(),
     windowHidden: windowHidden(),
   }).catch(error => { diagnostics.record({ source: 'updates:notice', error }); return null })
-  onVersionsChange = () => void syncNotices()
   const checkForUpdates = async ({ manual = false } = {}) => {
     if (updatesChecking) return
     updatesChecking = true
     refreshTray()
     try {
       if (fakeUpdate) await new Promise(resolve => setTimeout(resolve, 600))
-      else await Promise.allSettled([updates.check(), versions.snapshot().supported ? versions.check() : null])
+      else await updates.check()
     } finally { updatesChecking = false }
     const notice = await syncNotices()
     refreshTray()
@@ -281,36 +235,40 @@ else {
     if (fakeUpdate.phase !== 'available') return false
     for (const progress of [0, 25, 50, 75]) {
       fakeUpdate = { ...fakeUpdate, phase: 'downloading', progress }
-      await syncNotices()
+      sendUpdate(fakeUpdate)
       await new Promise(resolve => setTimeout(resolve, 450))
     }
     fakeUpdate = { ...fakeUpdate, phase: 'ready', progress: 100 }
-    await syncNotices()
+    sendUpdate(fakeUpdate)
     return true
   }
-  let activateVersion = async () => false
   // Same explicit two steps as in Settings: download first, restart on the second press.
   const applyUpdate = async () => {
     const notice = notices.snapshot()
     if (!notice) throw new Error('Новых версий пока нет.')
     if (fakeUpdate) return simulateFakeUpdate()
-    if (notice.source === 'updater') {
-      if (notice.phase === 'ready') return updates.install()
-      if (notice.phase === 'available') await updates.download()
+    if (notice.phase === 'ready') return updates.install()
+    if (notice.phase === 'available') {
+      await updates.download()
       return true
     }
-    if (notice.phase === 'available') { await versions.download(notice.channel); return true }
-    if (notice.phase === 'ready') return activateVersion(notice.channel)
     return false
   }
 
   const openMainWindow = async () => {
     trace('starting local server')
-    const branch = versionChannel(app.getVersion())
-    if (app.isPackaged && branch === 'beta') { trace('preparing beta data'); await seedBetaData(userDataPath) }
+    const dataDir = join(userDataPath, 'app-data')
+    if (app.isPackaged) {
+      try {
+        if (await restoreBetaOnlyData(userDataPath)) trace('copied legacy beta profile to stable data')
+      } catch (error) {
+        diagnostics.record({ source: 'startup:profile', error })
+        trace('could not copy legacy beta profile')
+      }
+    }
     serverApp = await createApp({
       trace: message => trace(`server: ${message}`),
-      dataDir: versionDataDirectory(userDataPath, app.isPackaged ? branch : 'stable'),
+      dataDir,
       twitchOptions: { filename: join(userDataPath, 'app-data', 'twitch.json') },
       allowedOrigins: developmentOrigins,
       diagnostics,
@@ -486,7 +444,6 @@ else {
     const preferencesSnapshot = () => ({
       openAtLogin: app.getLoginItemSettings(loginItemQuery(process.platform)).openAtLogin,
       runInBackground: desktopPreferences.runInBackground,
-      updateChannel: desktopPreferences.updateChannel,
       openAtLoginSupported: app.isPackaged && ['darwin', 'win32'].includes(process.platform),
       runInBackgroundSupported: true,
     })
@@ -509,38 +466,24 @@ else {
         }
       }))
     }
-    handleDesktop('desktop:get-info', () => ({ version: app.getVersion(), platform: process.platform, development: !app.isPackaged, update: updates.snapshot(), versions: versions.snapshot() }))
+    handleDesktop('desktop:get-info', () => ({ version: app.getVersion(), platform: process.platform, development: !app.isPackaged, update: updateSnapshot() }))
     handleDesktop('diagnostics:record', async message => {
       if (typeof message !== 'string' || message.length > 12000) throw new Error('Некорректная запись журнала.')
       diagnostics.record({ source: 'panel', error: message })
       await diagnostics.flush()
     })
-    handleDesktop('versions:get', () => versions.snapshot())
-    handleDesktop('versions:check', () => versions.check())
-    handleDesktop('versions:download', branch => versions.download(branch))
-    handleDesktop('versions:healthy', async () => {
+    handleDesktop('desktop:panel-ready', () => {
       if (panelHealthy) return
-      await versions.markHealthy()
-      if (!panelHealthy) trace('panel healthy')
       panelHealthy = true
+      trace('panel healthy')
     })
-    activateVersion = async branch => {
-      const target = await versions.activate(branch)
-      if (!target) return false
-      isQuitting = true
-      if (serverApp) {await serverApp.close(); serverApp = undefined}
-      app.relaunch({execPath:target,args:['--cue-redirected']})
-      app.quit()
-      return true
-    }
-    handleDesktop('versions:activate', branch => activateVersion(branch))
     handleDesktop('update-notice:get', () => notices.snapshot())
     handleDesktop('update-notice:snooze', version => notices.snooze(version))
     handleDesktop('update-notice:dismiss', version => notices.dismiss(version))
     handleDesktop('update-notice:apply', () => applyUpdate())
-    handleDesktop('updates:check', () => updates.check())
-    handleDesktop('updates:download', () => updates.download())
-    handleDesktop('updates:install', () => updates.install())
+    handleDesktop('updates:check', async () => { await checkForUpdates(); return updateSnapshot() })
+    handleDesktop('updates:download', async () => { if (fakeUpdate) await simulateFakeUpdate(); else await updates.download(); return updateSnapshot() })
+    handleDesktop('updates:install', () => fakeUpdate ? simulateFakeUpdate() : updates.install())
     handleDesktop('desktop:theme:set', theme => {
       if (!Object.hasOwn(windowThemes, theme)) throw new Error('Неизвестная тема приложения.')
       mainWindow.setBackgroundColor(windowThemes[theme].color)
@@ -551,7 +494,7 @@ else {
     handleDesktop('desktop:preferences:get', preferencesSnapshot)
     handleDesktop('desktop:preferences:set', async patch => {
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('Некорректные настройки приложения.')
-      const allowed = ['openAtLogin', 'runInBackground', 'updateChannel']
+      const allowed = ['openAtLogin', 'runInBackground']
       if (Object.keys(patch).some(key => !allowed.includes(key))) throw new Error('Неизвестная настройка приложения.')
       if ('openAtLogin' in patch) {
         if (typeof patch.openAtLogin !== 'boolean') throw new Error('Некорректная настройка автозапуска.')
@@ -560,21 +503,9 @@ else {
       }
       if ('runInBackground' in patch && typeof patch.runInBackground !== 'boolean')
         throw new Error('Некорректная настройка фоновой работы.')
-      if ('updateChannel' in patch && !['stable', 'beta'].includes(patch.updateChannel))
-        throw new Error('Некорректный канал обновлений.')
-      if ('runInBackground' in patch || 'updateChannel' in patch) {
-        desktopPreferences = await saveDesktopPreferences(preferencesPath, {
-          ...desktopPreferences,
-          ...('runInBackground' in patch ? { runInBackground: patch.runInBackground } : {}),
-          ...('updateChannel' in patch ? { updateChannel: patch.updateChannel } : {}),
-        })
-      }
       if ('runInBackground' in patch) {
+        desktopPreferences = await saveDesktopPreferences(preferencesPath, { runInBackground: patch.runInBackground })
         syncTray()
-      }
-      if ('updateChannel' in patch) {
-        updates.setChannel(desktopPreferences.updateChannel)
-        void syncNotices()
       }
       return preferencesSnapshot()
     })
@@ -666,6 +597,4 @@ else {
     isQuitting = true
     if (serverApp) void serverApp.close()
   })
-}
-
 }

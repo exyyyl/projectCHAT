@@ -1,32 +1,3 @@
-type DesktopVersionState = {
-  supported: boolean
-  currentChannel: "stable" | "beta"
-  currentVersion: string
-  phase:
-    | "development"
-    | "unsupported"
-    | "idle"
-    | "checking"
-    | "downloading"
-    | "unpacking"
-    | "restarting"
-    | "error"
-  target: "stable" | "beta" | null
-  progress: number
-  message: string
-  errors: Partial<Record<"stable" | "beta", string>>
-  /** Expected, non-error states such as "no beta newer than stable yet". */
-  notices?: Partial<Record<"stable" | "beta", string>>
-  slots: Record<
-    "stable" | "beta",
-    {
-      installedVersion: string | null
-      availableVersion: string | null
-      updateAvailable: boolean
-      current: boolean
-    }
-  >
-}
 type DesktopUpdatePhase =
   | "development"
   | "unconfigured"
@@ -44,14 +15,11 @@ type DesktopUpdateState = {
   availableVersion: string | null
   progress: number
   releaseNotes: string[]
-  channel: "stable" | "beta"
   message: string
 }
 
 type DesktopUpdateNotice = {
   version: string
-  channel: "stable" | "beta"
-  source: "updater" | "versions"
   phase: "available" | "downloading" | "ready"
   progress: number
   releaseNotes: string[]
@@ -72,14 +40,12 @@ type DesktopInfo = {
   version: string
   platform: string
   development: boolean
-  versions?: DesktopVersionState
   update: DesktopUpdateState
 }
 
 type DesktopPreferences = {
   openAtLogin: boolean
   runInBackground: boolean
-  updateChannel: "stable" | "beta"
   openAtLoginSupported: boolean
   runInBackgroundSupported: boolean
 }
@@ -147,12 +113,7 @@ interface Window {
     getInfo(): Promise<DesktopInfo>
     recordError?(message: string): Promise<void>
     setWindowTheme(theme: import("./domain/app-themes").AppTheme): Promise<void>
-    getVersions(): Promise<DesktopVersionState>
-    checkVersions(): Promise<DesktopVersionState>
-    downloadVersion(branch: "stable" | "beta"): Promise<DesktopVersionState>
-    activateVersion(branch: "stable" | "beta"): Promise<boolean>
-    markVersionHealthy(): Promise<void>
-    onVersionState(callback: (state: DesktopVersionState) => void): () => void
+    reportPanelReady(): Promise<void>
     checkForUpdates(): Promise<DesktopUpdateState>
     downloadUpdate(): Promise<DesktopUpdateState>
     installUpdate(): Promise<boolean>
@@ -168,10 +129,7 @@ interface Window {
     getPreferences(): Promise<DesktopPreferences>
     setPreferences(
       preferences: Partial<
-        Pick<
-          DesktopPreferences,
-          "openAtLogin" | "runInBackground" | "updateChannel"
-        >
+        Pick<DesktopPreferences, "openAtLogin" | "runInBackground">
       >
     ): Promise<DesktopPreferences>
     streamDock: {

@@ -1,58 +1,23 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { compareVersions, validVersion, versionChannel } from './versions/source.mjs'
+import { isNewStableVersion, isStableVersion } from './updater.mjs'
 
 /** How long "Позже" hides a version before the banner and tray mark come back. */
 export const updateSnoozeMs = 24 * 60 * 60 * 1000
 const updaterPhases = new Set(['available', 'downloading', 'ready'])
-const newer = (version, current) => validVersion(version) && validVersion(current) && compareVersions(version, current) > 0
-
-/**
- * Picks the one version worth telling the user about.
- * The version manager can roll back a ZIP update. Use the installer for releases
- * without an equivalent ZIP, and keep an installer download once it has started.
- * Stable users are never offered a beta. Beta users may be offered a newer stable:
- * a beta is never older than stable, and the manager reports STALE_BETA via
- * `notices.beta` (with no beta descriptor) when stable has overtaken it.
- */
-export function resolveUpdateCandidate({ currentVersion, preferredChannel = 'stable', update, versions } = {}) {
-  if (!validVersion(currentVersion)) return null
-  const allowBeta = preferredChannel === 'beta' || versionChannel(currentVersion) === 'beta'
-  const allowed = version => allowBeta || versionChannel(version) === 'stable'
-  const installer = update && updaterPhases.has(update.phase) && newer(update.availableVersion, currentVersion) && allowed(update.availableVersion)
-    ? {
-      version: update.availableVersion,
-      channel: versionChannel(update.availableVersion),
-      source: 'updater',
-      phase: update.phase,
-      progress: update.phase === 'downloading' ? Math.max(0, Math.min(100, Number(update.progress) || 0)) : update.phase === 'ready' ? 100 : 0,
-      releaseNotes: Array.isArray(update.releaseNotes) ? update.releaseNotes.slice(0, 6) : [],
-    }
-    : null
-  if (!versions?.supported || (installer && installer.phase !== 'available')) return installer
-  let best = null
-  for (const branch of allowBeta ? ['stable', 'beta'] : ['stable']) {
-    if (branch === 'beta' && versions.notices?.beta) continue
-    const version = versions.slots?.[branch]?.availableVersion
-    if (!newer(version, currentVersion) || versionChannel(version) !== branch) continue
-    if (!best || compareVersions(version, best.version) > 0) best = { version, channel: branch }
-  }
-  if (!best) return installer
-  const busy = versions.target === best.channel && ['downloading', 'unpacking', 'restarting'].includes(versions.phase)
-  if (!busy && installer && compareVersions(installer.version, best.version) > 0) return installer
-  const installed = versions.slots[best.channel].installedVersion === best.version
+export function resolveUpdateCandidate({ currentVersion, update } = {}) {
+  if (!update || !updaterPhases.has(update.phase) || !isNewStableVersion(update.availableVersion, currentVersion)) return null
   return {
-    ...best,
-    source: 'versions',
-    phase: busy ? 'downloading' : installed ? 'ready' : 'available',
-    progress: busy ? Math.max(0, Math.min(100, Number(versions.progress) || 0)) : installed ? 100 : 0,
-    releaseNotes: installer?.version === best.version ? installer.releaseNotes : [],
+    version: update.availableVersion,
+    phase: update.phase,
+    progress: update.phase === 'downloading' ? Math.max(0, Math.min(100, Number(update.progress) || 0)) : update.phase === 'ready' ? 100 : 0,
+    releaseNotes: Array.isArray(update.releaseNotes) ? update.releaseNotes.slice(0, 6) : [],
   }
 }
 
 export function normalizeNoticeMemory(value) {
-  const versions = list => Array.isArray(list) ? [...new Set(list.filter(validVersion))].slice(-20) : []
-  const snoozed = value?.snoozed && validVersion(value.snoozed.version) && Number.isFinite(value.snoozed.until)
+  const versions = list => Array.isArray(list) ? [...new Set(list.filter(isStableVersion))].slice(-20) : []
+  const snoozed = value?.snoozed && isStableVersion(value.snoozed.version) && Number.isFinite(value.snoozed.until)
     ? { version: value.snoozed.version, until: value.snoozed.until }
     : null
   return { snoozed, dismissed: versions(value?.dismissed), notified: versions(value?.notified) }
@@ -91,9 +56,9 @@ export function createUpdateNotices({ file, now = Date.now, emit = () => {}, not
     },
     snapshot,
     /** Recomputes the notice; sends an OS notification once per version while the window is hidden. */
-    async sync({ update, versions, preferredChannel, currentVersion: version, windowHidden = false }) {
+    async sync({ update, currentVersion: version, windowHidden = false }) {
       currentVersion = version
-      candidate = resolveUpdateCandidate({ currentVersion: version, update, versions, preferredChannel })
+      candidate = resolveUpdateCandidate({ currentVersion: version, update })
       const value = publish()
       if (value && value.phase === 'available' && !value.dismissed && !value.snoozed && windowHidden && !memory.notified.includes(value.version)) {
         memory = normalizeNoticeMemory({ ...memory, notified: [...memory.notified, value.version] })
@@ -103,13 +68,13 @@ export function createUpdateNotices({ file, now = Date.now, emit = () => {}, not
       return value
     },
     async snooze(version, ms = updateSnoozeMs) {
-      if (!validVersion(version)) throw new Error('Некорректная версия.')
+      if (!isStableVersion(version)) throw new Error('Некорректная версия.')
       memory = normalizeNoticeMemory({ ...memory, snoozed: { version, until: now() + ms } })
       await persist()
       return publish()
     },
     async dismiss(version) {
-      if (!validVersion(version)) throw new Error('Некорректная версия.')
+      if (!isStableVersion(version)) throw new Error('Некорректная версия.')
       memory = normalizeNoticeMemory({ ...memory, dismissed: [...memory.dismissed, version], snoozed: memory.snoozed?.version === version ? null : memory.snoozed })
       await persist()
       return publish()

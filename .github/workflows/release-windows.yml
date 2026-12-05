@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*.*.*"
+      - "!v*-*"
 
 permissions:
   contents: write
@@ -41,11 +42,8 @@ jobs:
           if ($env:GITHUB_REF_NAME -ne $expectedTag) {
             throw "Tag $env:GITHUB_REF_NAME does not match package version $version. Expected $expectedTag."
           }
-          $channel = if ($version -match "-") { "beta" } else { "latest" }
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Cue publishes only stable releases.' }
           "APP_VERSION=$version" >> $env:GITHUB_ENV
-          "UPDATE_CHANNEL=$channel" >> $env:GITHUB_ENV
-          $runtimeChannel = if ($channel -eq "beta") { "beta" } else { "stable" }
-          "RUNTIME_CHANNEL=$runtimeChannel" >> $env:GITHUB_ENV
 
       - name: Install dependencies
         run: |
@@ -68,18 +66,16 @@ jobs:
           $files = @(
             "release/Cue-Setup-$env:APP_VERSION.exe",
             "release/Cue-Setup-$env:APP_VERSION.exe.blockmap",
-            "release/$env:UPDATE_CHANNEL.yml",
-            "release/Cue-Setup-$env:APP_VERSION.zip",
-            "release/${env:RUNTIME_CHANNEL}-win32-x64.json"
+            "release/latest.yml"
           )
           foreach ($file in $files) {
             if (-not (Test-Path $file)) {
               throw "Missing release file: $file"
             }
           }
-          $metadata = Get-Content "release/$env:UPDATE_CHANNEL.yml" -Raw
+          $metadata = Get-Content "release/latest.yml" -Raw
           if ($metadata -notmatch "version:\s+$([regex]::Escape($env:APP_VERSION))") {
-            throw "$env:UPDATE_CHANNEL.yml does not contain version $env:APP_VERSION"
+            throw "latest.yml does not contain version $env:APP_VERSION"
           }
 
       - name: Smoke test upgrade from the previous stable release
@@ -95,9 +91,7 @@ jobs:
           path: |
             release/Cue-Setup-${{ env.APP_VERSION }}.exe
             release/Cue-Setup-${{ env.APP_VERSION }}.exe.blockmap
-            release/*.yml
-            release/*.zip
-            release/*-win32-x64.json
+            release/latest.yml
           if-no-files-found: error
           retention-days: 14
 
@@ -109,20 +103,10 @@ jobs:
           $assets = @(
             "release/Cue-Setup-$env:APP_VERSION.exe",
             "release/Cue-Setup-$env:APP_VERSION.exe.blockmap",
-            "release/$env:UPDATE_CHANNEL.yml",
-            "release/Cue-Setup-$env:APP_VERSION.zip",
-            "release/${env:RUNTIME_CHANNEL}-win32-x64.json"
+            "release/latest.yml"
           )
-          if ($env:UPDATE_CHANNEL -eq "beta") {
-            gh release create $env:GITHUB_REF_NAME @assets `
-              --verify-tag `
-              --title "Cue $env:APP_VERSION" `
-              --notes-file build/release-notes.md `
-              --prerelease
-          } else {
-            gh release create $env:GITHUB_REF_NAME @assets `
-              --verify-tag `
-              --title "Cue $env:APP_VERSION" `
-              --notes-file build/release-notes.md `
-              --latest
-          }
+          gh release create $env:GITHUB_REF_NAME @assets `
+            --verify-tag `
+            --title "Cue $env:APP_VERSION" `
+            --notes-file build/release-notes.md `
+            --latest

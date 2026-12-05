@@ -55,9 +55,7 @@ export function UpdateBanner({ onOpenUpdates }: { onOpenUpdates: () => void }) {
     ? "Cue перезапустится — проверьте, что эфир не идёт."
     : downloading
       ? `${notice.progress}%`
-      : notice.channel === "beta"
-        ? `Бета-версия. Сейчас установлена ${notice.currentVersion}.`
-        : `Сейчас установлена ${notice.currentVersion}.`
+      : `Сейчас установлена ${notice.currentVersion}.`
 
   return (
     <aside

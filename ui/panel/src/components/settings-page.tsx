@@ -90,7 +90,7 @@ export function SettingsPage({
   const { enabled: demoEnabled, setEnabled: setDemoEnabled } = useDemoMode()
   const [preferences, setPreferences] = useState<DesktopPreferences>()
   const [preferenceBusy, setPreferenceBusy] = useState<
-    "openAtLogin" | "runInBackground" | "updateChannel"
+    "openAtLogin" | "runInBackground"
   >()
 
   useEffect(() => {
@@ -115,17 +115,13 @@ export function SettingsPage({
   }, [bridge, showToast])
 
   const updatePreference = async (
-    key: "openAtLogin" | "runInBackground" | "updateChannel",
-    value: boolean | DesktopPreferences["updateChannel"]
+    key: "openAtLogin" | "runInBackground",
+    value: boolean
   ) => {
     if (!bridge) return
     setPreferenceBusy(key)
     try {
-      const patch =
-        key === "updateChannel"
-          ? { updateChannel: value as DesktopPreferences["updateChannel"] }
-          : { [key]: value as boolean }
-      const next = await bridge.setPreferences(patch)
+      const next = await bridge.setPreferences({ [key]: value })
       setPreferences(next)
       showToast({
         message:
@@ -133,13 +129,9 @@ export function SettingsPage({
             ? value
               ? "Автозапуск включён"
               : "Автозапуск выключен"
-            : key === "runInBackground"
-              ? value
-                ? "Работа в трее включена"
-                : "Работа в трее выключена"
-              : value === "beta"
-                ? "Бета-обновления включены"
-                : "Выбран стабильный канал",
+            : value
+              ? "Работа в трее включена"
+              : "Работа в трее выключена",
         tone: "success",
       })
     } catch (failure) {

@@ -19,43 +19,20 @@ import {
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-test('desktop preferences default safely and persist background mode', async t => {
+test('desktop preferences preserve background mode and ignore the old beta preference', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'projectchat-preferences-'))
   const path = join(directory, 'desktop-preferences.json')
   t.after(() => rm(directory, { recursive: true, force: true }))
 
-  assert.deepEqual(await loadDesktopPreferences(path), {
-    runInBackground: false,
-    updateChannel: 'stable',
-  })
-
-  await saveDesktopPreferences(path, { runInBackground: true, updateChannel: 'beta', unknown: true })
-  assert.deepEqual(await loadDesktopPreferences(path), {
-    runInBackground: true,
-    updateChannel: 'beta',
-  })
-  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), {
-    runInBackground: true,
-    updateChannel: 'beta',
-  })
-
+  assert.deepEqual(await loadDesktopPreferences(path), { runInBackground: false })
+  await writeFile(path, JSON.stringify({ runInBackground: true, updateChannel: 'beta' }), 'utf8')
+  const settings = await loadDesktopPreferences(path)
+  assert.deepEqual(settings, { runInBackground: true })
+  await saveDesktopPreferences(path, settings)
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), settings)
   await writeFile(path, '{broken json', 'utf8')
-  assert.deepEqual(await loadDesktopPreferences(path), {
-    runInBackground: false,
-    updateChannel: 'stable',
-  })
-})
-
-test('desktop preferences accept only an explicit true value', () => {
-  assert.deepEqual(normalizeDesktopPreferences({ runInBackground: 1 }), {
-    runInBackground: false,
-    updateChannel: 'stable',
-  })
-  assert.deepEqual(normalizeDesktopPreferences({ runInBackground: true, updateChannel: 'beta' }), {
-    runInBackground: true,
-    updateChannel: 'beta',
-  })
-  assert.equal(normalizeDesktopPreferences({ updateChannel: 'nightly' }).updateChannel, 'stable')
+  assert.deepEqual(await loadDesktopPreferences(path), { runInBackground: false })
+  assert.deepEqual(normalizeDesktopPreferences({ runInBackground: 1 }), { runInBackground: false })
 })
 
 test('login launch is marked on Windows and detected without changing manual launches', () => {

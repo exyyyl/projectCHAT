@@ -4,7 +4,6 @@ module.exports = {
   appId: 'ru.projectchat.app',
   productName: 'Cue',
   copyright: 'Copyright © 2026 exyyyl. All rights reserved.',
-  generateUpdatesFilesForAllChannels: true,
   asar: true,
   directories: {
     output: 'release',
@@ -26,7 +25,6 @@ module.exports = {
   ],
   extraResources: [
     { from: 'build/update-config.json', to: 'update-config.json' },
-    { from: 'build/cue-runtime.json', to: 'cue-runtime.json' },
     { from: 'build/stream-dock-plugins', to: 'stream-dock-plugins' },
   ],
   publish: {
@@ -39,7 +37,7 @@ module.exports = {
   win: {
     icon: 'build/icon.png',
     legalTrademarks: 'Cue © 2026 exyyyl',
-    target: [{ target: 'nsis', arch: ['x64'] }, { target: 'zip', arch: ['x64'] }],
+    target: [{ target: 'nsis', arch: ['x64'] }],
     artifactName: 'Cue-Setup-${version}.${ext}',
   },
   nsis: {
