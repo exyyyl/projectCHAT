@@ -212,6 +212,52 @@ test("normal shortcuts dispatch to the saved branch without changing the default
   assert.equal(await launcher.initialize(), target);
 });
 
+test("a failed handoff returns to the installed copy even if the selected process never starts", async () => {
+  const f = await fixture(),
+    manager = createVersionManager(f.options);
+  await manager.initialize();
+  await manager.download("beta");
+  const target = await manager.activate("beta");
+  const reopened = createVersionManager(f.options);
+  assert.equal(await reopened.initialize(), null);
+  assert.match(reopened.snapshot().message, /возврат/u);
+
+  assert.equal(await reopened.activate("beta"), target);
+  const beta = createVersionManager({
+    ...f.options,
+    currentVersion: "1.2.0-beta.1",
+    executable: target,
+  });
+  assert.equal(await beta.initialize({ redirected: true }), null);
+  await beta.markHealthy();
+
+  assert.equal(await createVersionManager(f.options).initialize(), target);
+  const afterFailedRedirect = createVersionManager(f.options);
+  assert.equal(await afterFailedRedirect.initialize(), null);
+  assert.match(afterFailedRedirect.snapshot().message, /возврат/u);
+});
+
+test("an installer update starts instead of redirecting to an older cached release", async () => {
+  const f = await fixture(),
+    manager = createVersionManager(f.options);
+  await manager.initialize();
+  await manager.download("stable");
+  const target = await manager.activate("stable");
+  const running = createVersionManager({
+    ...f.options,
+    currentVersion: "1.1.0",
+    executable: target,
+  });
+  await running.initialize({ redirected: true });
+  await running.markHealthy();
+
+  const upgraded = createVersionManager({ ...f.options, currentVersion: "1.3.0" });
+  assert.equal(await upgraded.initialize(), null);
+  assert.equal(upgraded.snapshot().slots.stable.installedVersion, "1.3.0");
+  assert.equal(upgraded.snapshot().slots.stable.current, true);
+  assert.equal(await readFile(target, "utf8"), "test executable");
+});
+
 test("corrupt archives never replace the registered branch and retry removes staging data", async () => {
   const f = await fixture();
   f.artifacts.beta.descriptor.sha512 = Buffer.alloc(64, 1).toString("base64");

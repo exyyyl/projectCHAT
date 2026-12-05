@@ -275,14 +275,32 @@ export function createVersionManager({
           }
         }
       }
-      if (!registry.installed[currentChannel])
+      const supersedesCachedVersion = (record) =>
+        currentRecord.kind === "installed" &&
+        record?.kind === "bundle" &&
+        record.channel === currentChannel &&
+        compareVersions(currentVersion, record.version) >= 0;
+      if (
+        !registry.installed[currentChannel] ||
+        supersedesCachedVersion(registry.installed[currentChannel])
+      )
         registry.installed[currentChannel] = currentRecord;
       if (!registry.active) registry.active = currentRecord;
-      if (registry.pending?.attempts === 1) {
+      // The launcher records pending before handing off. A later launch of a
+      // different copy must recover even if the target never reached main.
+      if (
+        registry.pending &&
+        (registry.pending.attempts === 1 ||
+          (!redirected && !same(registry.active, currentRecord)))
+      ) {
         registry.active = registry.pending.previous;
         registry.pending = null;
         state.message =
           "Предыдущая версия не завершила запуск. Выполнен возврат.";
+      }
+      if (supersedesCachedVersion(registry.active)) {
+        registry.active = currentRecord;
+        registry.pending = null;
       }
       let target;
       try {
