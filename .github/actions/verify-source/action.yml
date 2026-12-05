@@ -1,0 +1,38 @@
+name: Verify Cue source
+description: Install dependencies and run the checks shared by CI and releases
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: |
+          package-lock.json
+          ui/panel/package-lock.json
+
+    - name: Install desktop dependencies
+      shell: pwsh
+      run: npm ci
+
+    - name: Install panel dependencies
+      shell: pwsh
+      run: npm ci --prefix ui/panel
+
+    - name: Check JavaScript syntax
+      shell: pwsh
+      run: npm run check
+
+    - name: Check panel types
+      shell: pwsh
+      run: npm --prefix ui/panel run typecheck
+
+    - name: Lint panel
+      shell: pwsh
+      run: npm --prefix ui/panel run lint
+
+    - name: Run tests
+      shell: pwsh
+      run: npm test
